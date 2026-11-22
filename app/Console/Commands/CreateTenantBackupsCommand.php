@@ -6,7 +6,6 @@ use App\Models\Landlord\SaasBackupSetting;
 use App\Models\Landlord\Tenant;
 use App\Services\Landlord\TenantBackupCoordinator;
 use Illuminate\Console\Command;
-use Illuminate\Support\Carbon;
 use Throwable;
 
 class CreateTenantBackupsCommand extends Command
@@ -20,7 +19,7 @@ class CreateTenantBackupsCommand extends Command
         $setting = SaasBackupSetting::current();
         $slug = $this->option('tenant');
 
-        if (! $slug && (! $setting->is_enabled || ! $this->isDue($setting->run_at))) {
+        if (! $slug && (! $setting->is_enabled || ! $setting->isDue(now()))) {
             return self::SUCCESS;
         }
 
@@ -42,13 +41,5 @@ class CreateTenantBackupsCommand extends Command
         });
 
         return $failed ? self::FAILURE : self::SUCCESS;
-    }
-
-    private function isDue(string $runAt): bool
-    {
-        $now = now();
-        $scheduled = Carbon::parse($runAt, $now->getTimezone());
-
-        return $now->format('H:i') === $scheduled->format('H:i');
     }
 }

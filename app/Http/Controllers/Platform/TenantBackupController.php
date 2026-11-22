@@ -48,12 +48,21 @@ class TenantBackupController extends Controller
     {
         $data = $request->validate([
             'is_enabled' => ['nullable', 'boolean'],
+            'frequency' => ['nullable', Rule::in(SaasBackupSetting::FREQUENCIES)],
+            'interval_hours' => ['required_if:frequency,hourly', 'nullable', 'integer', Rule::in(SaasBackupSetting::INTERVAL_HOURS)],
+            'weekday' => ['required_if:frequency,weekly', 'nullable', 'integer', 'between:0,6'],
+            'month_day' => ['required_if:frequency,monthly', 'nullable', 'integer', 'between:1,28'],
             'run_at' => ['required', 'date_format:H:i'],
             'retention_count' => ['required', 'integer', 'between:1,365'],
         ]);
 
-        SaasBackupSetting::current()->update([
+        $setting = SaasBackupSetting::current();
+        $setting->update([
             'is_enabled' => (bool) ($data['is_enabled'] ?? false),
+            'frequency' => $data['frequency'] ?? $setting->frequency,
+            'interval_hours' => $data['interval_hours'] ?? $setting->interval_hours,
+            'weekday' => $data['weekday'] ?? $setting->weekday,
+            'month_day' => $data['month_day'] ?? $setting->month_day,
             'run_at' => $data['run_at'].':00',
             'retention_count' => $data['retention_count'],
         ]);

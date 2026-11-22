@@ -167,6 +167,13 @@ class PlatformNavigationTest extends TestCase
             'is_enabled' => 0, 'run_at' => '03:30', 'retention_count' => 12,
         ])->assertRedirect(route('platform.settings.index'));
         $this->assertDatabaseHas('saas_backup_settings', ['is_enabled' => 0, 'run_at' => '03:30:00', 'retention_count' => 12], 'landlord');
+        $this->put(route('platform.backups.settings.update'), [
+            'is_enabled' => 1, 'frequency' => 'weekly', 'weekday' => 5, 'run_at' => '01:15', 'retention_count' => 8,
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('saas_backup_settings', ['frequency' => 'weekly', 'weekday' => 5, 'run_at' => '01:15:00'], 'landlord');
+        $this->put(route('platform.backups.settings.update'), [
+            'frequency' => 'hourly', 'interval_hours' => 5, 'run_at' => '01:15', 'retention_count' => 8,
+        ])->assertSessionHasErrors('interval_hours');
         $this->get(route('platform.backups.index'))->assertForbidden();
     }
 

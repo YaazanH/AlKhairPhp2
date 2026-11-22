@@ -14,6 +14,7 @@ use App\Models\Landlord\TenantSubscription;
 use App\Services\Landlord\TenantContext;
 use App\Services\Landlord\TenantFeatureAccess;
 use Database\Seeders\LandlordCatalogSeeder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -128,6 +129,30 @@ class LandlordFoundationTest extends TestCase
         $this->assertSame(10 * 1024 * 1024 * 1024, $tenant->storage_limit_bytes);
         $this->assertTrue($backup->isUsable());
         $this->assertTrue($tenant->backups()->whereKey($backup)->exists());
+    }
+
+    public function test_saas_backup_schedule_is_due_for_each_frequency(): void
+    {
+        $setting = new SaasBackupSetting(['run_at' => '02:30:00', 'interval_hours' => 6, 'weekday' => 5, 'month_day' => 15]);
+        $at = fn (string $time) => Carbon::parse($time);
+
+        $setting->frequency = 'daily';
+        $this->assertTrue($setting->isDue($at('2026-11-20 02:30')));
+        $this->assertFalse($setting->isDue($at('2026-11-20 02:31')));
+
+        $setting->frequency = 'hourly';
+        foreach (['2026-11-20 02:30', '2026-11-20 08:30', '2026-11-20 20:30'] as $time) {
+            $this->assertTrue($setting->isDue($at($time)), $time);
+        }
+        $this->assertFalse($setting->isDue($at('2026-11-20 05:30')));
+
+        $setting->frequency = 'weekly';
+        $this->assertTrue($setting->isDue($at('2026-11-20 02:30')), 'Friday');
+        $this->assertFalse($setting->isDue($at('2026-11-21 02:30')));
+
+        $setting->frequency = 'monthly';
+        $this->assertTrue($setting->isDue($at('2026-12-15 02:30')));
+        $this->assertFalse($setting->isDue($at('2026-12-16 02:30')));
     }
 
     public function test_tenant_identity_logo_is_landlord_metadata(): void
