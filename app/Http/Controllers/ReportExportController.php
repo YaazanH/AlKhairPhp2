@@ -67,11 +67,9 @@ class ReportExportController extends Controller
 
     public function studentActivitySummary(Request $request): StreamedResponse
     {
-        return $this->xlsxDownload(
-            'student-progress-detail-report',
-            ['Student', 'Current Juz', 'Memorised Pages', 'Latest Partial Saber', 'Passed Final Tests', 'Attended Days', 'Points', 'Group', 'Course', 'Academic Year'],
-            app(ReportingService::class)->studentActivitySummaryRows($this->validatedFilters($request)),
-        );
+        [$headers, $rows] = app(ReportingService::class)->studentActivitySummaryExport($this->validatedFilters($request));
+
+        return $this->xlsxDownload('student-progress-detail-report', $headers, $rows);
     }
 
     public function studentQuranTestSummary(Request $request): StreamedResponse

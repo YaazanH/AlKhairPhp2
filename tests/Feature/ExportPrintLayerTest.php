@@ -24,6 +24,8 @@ use App\Models\Student;
 use App\Models\StudentAttendanceRecord;
 use App\Models\Teacher;
 use App\Models\User;
+use App\Services\Landlord\CurrentModuleAccess;
+use App\Services\ReportingService;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -88,13 +90,28 @@ class ExportPrintLayerTest extends TestCase
             'group_id' => $context['group']->id,
         ]));
         $studentSummaryResponse->assertOk();
-        $this->assertXlsxContains($studentSummaryResponse->streamedContent(), ['Invoice Student', 'Memorised Pages', 'Passed Final Tests', 'Points', 'Attended Days']);
+        $this->assertXlsxContains($studentSummaryResponse->streamedContent(), ['Invoice Student', 'Memorised Pages', 'Passed Final Tests', 'Points', 'Attended Days', 'Absent Days']);
 
         $assessmentResponse = $this->get(route('reports.exports.assessments', [
             'group_id' => $context['group']->id,
         ]));
         $assessmentResponse->assertOk();
         $this->assertXlsxContains($assessmentResponse->streamedContent(), ['Midterm Quiz', 'Invoice Student']);
+    }
+
+    public function test_student_activity_summary_export_hides_columns_of_disabled_modules(): void
+    {
+        $context = $this->reportingContext();
+        $this->actingAs($context['manager']);
+        // CurrentModuleAccess is scoped, so an HTTP request would discard the mock; call the service directly.
+        $this->partialMock(CurrentModuleAccess::class)->shouldReceive('enabled')
+            ->andReturnUsing(fn (string $module) => ! in_array($module, ['points_rewards', 'student_attendance'], true));
+
+        [$headers, $rows] = app(ReportingService::class)->studentActivitySummaryExport(['group_id' => $context['group']->id]);
+
+        $this->assertSame(['Student', 'Current Juz', 'Memorised Pages', 'Latest Partial Saber', 'Passed Final Tests', 'Group', 'Course', 'Academic Year'], $headers);
+        $this->assertCount(count($headers), $rows[0]);
+        $this->assertSame('Invoice Student', $rows[0][0]);
     }
 
     public function test_manager_can_render_invoice_and_receipt_print_views(): void

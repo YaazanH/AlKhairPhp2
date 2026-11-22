@@ -239,22 +239,30 @@ class ReportingService
             ->all();
     }
 
-    public function studentActivitySummaryRows(array $filters = []): array
+    /** @return array{0: array<int, string>, 1: array<int, array<int, mixed>>} [headers, rows]; columns of disabled tenant modules are dropped. */
+    public function studentActivitySummaryExport(array $filters = []): array
     {
-        return collect($this->studentActivitySummary($filters))
-            ->map(fn (array $row) => [
-                $row['student_name'],
-                $row['current_juz'],
-                $row['memorized_pages'],
-                $row['latest_partial_quarters'].'/4',
-                $row['passed_final_tests'],
-                $row['attended_days'],
-                $row['points'],
-                $row['group'],
-                $row['course'],
-                $row['academic_year'],
-            ])
-            ->all();
+        $modules = app(CurrentModuleAccess::class);
+        $columns = collect([
+            ['Student', null, fn (array $row) => $row['student_name']],
+            ['Current Juz', 'memorization', fn (array $row) => $row['current_juz']],
+            ['Memorised Pages', 'memorization', fn (array $row) => $row['memorized_pages']],
+            ['Latest Partial Saber', 'quran_tests', fn (array $row) => $row['latest_partial_quarters'].'/4'],
+            ['Passed Final Tests', 'quran_tests', fn (array $row) => $row['passed_final_tests']],
+            ['Attended Days', 'student_attendance', fn (array $row) => $row['attended_days']],
+            ['Absent Days', 'student_attendance', fn (array $row) => $row['absent_days']],
+            ['Points', 'points_rewards', fn (array $row) => $row['points']],
+            ['Group', null, fn (array $row) => $row['group']],
+            ['Course', null, fn (array $row) => $row['course']],
+            ['Academic Year', null, fn (array $row) => $row['academic_year']],
+        ])->filter(fn (array $column) => $column[1] === null || $modules->enabled($column[1]))->values();
+
+        return [
+            $columns->pluck(0)->all(),
+            collect($this->studentActivitySummary($filters))
+                ->map(fn (array $row) => $columns->map(fn (array $column) => $column[2]($row))->all())
+                ->all(),
+        ];
     }
 
     public function studentActivityAverageAttendance(array $filters = []): float
