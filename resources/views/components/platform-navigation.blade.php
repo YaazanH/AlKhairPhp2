@@ -1,11 +1,11 @@
 @php($platformUser = auth('platform')->user())
 <div class="app-sidebar-scroll-region">
-    <div class="px-3 pt-4">
-        <a href="{{ route('platform.dashboard') }}" class="flex items-center gap-3 text-white" data-platform-brand>
-            <x-platform-brand variant="icon" class="h-12 w-12 shrink-0 rounded-2xl object-cover" />
+    <div class="platform-sidebar-brand">
+        <a href="{{ route(app(\App\Support\PlatformWorkspaceNavigation::class)->homeRoute($platformUser)) }}" class="flex items-center gap-3" data-platform-brand>
+            <x-platform-brand variant="icon" class="size-9 shrink-0 rounded-lg object-cover" />
             <span class="min-w-0">
                 <span class="block truncate text-base font-bold">{{ app(\App\Support\BrandIdentity::class)->platformName() }}</span>
-                <span class="mt-0.5 block text-xs text-zinc-400">{{ __('platform.brand.administration') }}</span>
+                <span class="block text-xs text-zinc-500">{{ __('platform.brand.administration') }}</span>
             </span>
         </a>
     </div>
@@ -14,7 +14,7 @@
         @foreach(app(\App\Support\PlatformWorkspaceNavigation::class)->groups($platformUser) as $group => $items)
             <section class="platform-navigation-group" aria-labelledby="platform-nav-{{ $group }}">
                 <h2 id="platform-nav-{{ $group }}">{{ __('platform-workspace.groups.'.$group) }}</h2>
-                <flux:navlist variant="outline">
+                <flux:navlist>
                     @foreach($items as [$key, $icon, $route, $patterns])
                         <flux:navlist.item :icon="$icon" :href="route($route)" :current="request()->routeIs(...$patterns)">{{ __('platform-workspace.destinations.'.$key) }}</flux:navlist.item>
                     @endforeach

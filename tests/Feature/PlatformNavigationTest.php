@@ -190,7 +190,11 @@ class PlatformNavigationTest extends TestCase
 
     public function test_dashboard_only_role_cannot_see_directory_finances_requests_backups_or_audit(): void
     {
-        $this->administrator('owner@example.test');
+        $owner = $this->administrator('owner@example.test');
+        $tenant = Tenant::query()->create(['uuid' => (string) Str::uuid(), 'name' => 'Private dashboard centre', 'slug' => 'private-centre', 'status' => 'active']);
+        $this->actingAs($owner, 'platform')->get(route('platform.dashboard'))->assertOk()
+            ->assertSee($tenant->name)
+            ->assertSee('href="'.route('platform.tenants.edit', $tenant).'"', false);
         $user = $this->administrator('overview@example.test');
         $role = PlatformRole::query()->create(['name' => 'Overview only']);
         $role->permissions()->sync(PlatformPermission::query()->where('code', 'view.dashboard')->pluck('id'));
@@ -198,6 +202,7 @@ class PlatformNavigationTest extends TestCase
         $this->actingAs($user, 'platform')->get(route('platform.dashboard'))->assertOk()
             ->assertDontSee('data-overview-finance', false)->assertDontSee('data-overview-requests', false)
             ->assertDontSee('data-overview-backups', false)->assertDontSee('data-overview-activity', false)
+            ->assertDontSee($tenant->name)->assertDontSee('id="platform-recent-centres"', false)
             ->assertDontSee('href="'.route('platform.tenants.index').'"', false)->assertSee('No saved metrics yet');
         $this->get(route('platform.tenants.index'))->assertForbidden();
     }

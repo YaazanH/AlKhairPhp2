@@ -2,7 +2,7 @@
     <div class="platform-management platform-packages" data-platform-management>
     <header class="platform-management__header flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div><p class="text-sm font-medium text-emerald-600">{{ __('platform.ui.common.platform_workspace') }}</p><h1 class="text-3xl font-bold">{{ __('platform-features.title') }}</h1><p class="mt-1 text-zinc-500">{{ __('platform-design.packages_help') }}</p><a href="{{ route('platform.plans.features') }}" class="mt-3 inline-block text-sm font-semibold text-emerald-700">{{ __('platform-features.catalog') }} →</a></div>
-        <a href="{{ route('platform.plans.create') }}" class="rounded-xl bg-emerald-700 px-4 py-3 text-center font-medium text-white">+ {{ __('platform-features.create') }}</a>
+        <a href="{{ route('platform.plans.create') }}" class="platform-primary-action px-4 py-2">{{ __('platform-features.create') }}</a>
     </header>
     <form method="GET" action="{{ route('platform.plans.index') }}" class="platform-package-filters rounded-2xl border bg-white p-5">
         <label>{{ __('platform-features.search_packages') }}<input name="search" value="{{ request('search') }}" class="rounded-xl border p-3"></label>

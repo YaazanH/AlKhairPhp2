@@ -20,8 +20,9 @@ class PlatformDashboardController extends Controller
     public function __invoke(Request $request): View|RedirectResponse
     {
         $user = $request->user('platform');
+        $canViewTenants = $user->hasPlatformPermission('view.tenants');
         // Preserve old filtered directory bookmarks without making home a list again.
-        if ($request->hasAny(['search', 'status']) && ($user->hasPlatformPermission('view.tenants') || $user->hasPlatformPermission('manage.tenants'))) {
+        if ($request->hasAny(['search', 'status']) && ($canViewTenants || $user->hasPlatformPermission('manage.tenants'))) {
             return redirect()->route('platform.tenants.index', $request->only(['search', 'status']));
         }
         $range = in_array($request->query('range'), ['7d', '30d', '90d'], true) ? $request->query('range') : '30d';
@@ -60,6 +61,7 @@ class PlatformDashboardController extends Controller
             'snapshotStale' => $snapshot && $snapshot->captured_at->lt(now()->subMinutes(max(5, $refreshMinutes * 2))),
             'activity' => $user->isPlatformOwner() ? PlatformAuditEvent::query()->with('platformAdministrator')->latest()->limit(6)->get() : collect(),
             'tenantStatusCounts' => Tenant::query()->selectRaw('status, COUNT(*) AS total')->groupBy('status')->pluck('total', 'status'),
+            'recentTenants' => $canViewTenants ? Tenant::query()->latest('id')->limit(5)->get(['id', 'name', 'slug', 'status']) : null,
         ]);
     }
 }

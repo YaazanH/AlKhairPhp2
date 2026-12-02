@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'readiness' => 'Centre readiness',
+    'other_states' => 'Other statuses',
+    'follow_up' => 'Needs attention',
+    'recent_centres' => 'Recent centres',
+    'no_centres' => 'No centres yet.',
     'intro' => 'Platform activity, account health, and the work that needs attention.', 'directory_help' => 'Find an organisation, review its status, and open its workspace.', 'manage_tenants' => 'Manage tenants',
     'finance' => 'Subscription finances', 'finance_help' => 'Collected payments and subscription charges are different measures, not interchangeable revenue totals.', 'period' => 'Reporting period', 'days' => 'Last :count days',
     'payments' => 'Payments collected', 'payments_help' => 'Offline payments by payment date in the selected period.', 'charges' => 'Subscription charges', 'charges_help' => 'Activation and renewal debits recorded in the selected period.',

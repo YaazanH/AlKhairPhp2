@@ -1,7 +1,110 @@
-.platform-workspace-navigation { display: grid; gap: 18px; margin-top: 30px; padding-inline: 12px; }
-.platform-navigation-group h2 { margin: 0 0 8px; padding-inline: 12px; color: var(--platform-muted); font-size: .65rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
-.platform-navigation-group [data-flux-navlist-item] { min-height: 40px; border-radius: 12px; }
+html:not(.dark) .platform-body.platform-console {
+    --platform-page: #fbf8f1;
+    --platform-surface: #fff;
+    --platform-surface-soft: #f5f5ef;
+    --platform-border: #dedfd3;
+    --platform-control-border: #a4b4ac;
+    --platform-text: #102e28;
+    --platform-muted: #516b64;
+    --platform-subtle: #5d746e;
+    --platform-control: #fff;
+    --platform-accent: #11745b;
+    --platform-accent-hover: #0b3b31;
+    --platform-accent-soft: #e5efe7;
+    --app-text: var(--platform-text);
+    --app-muted: var(--platform-muted);
+    --app-border: var(--platform-border);
+}
+
+.platform-body.platform-console {
+    --platform-gold: #e7b94f;
+    --platform-on-gold: #102e28;
+    background: var(--platform-page) !important;
+}
+
+.platform-console .app-shell { --app-sidebar-width: 14.625rem; }
+.platform-console .app-sidebar-shell {
+    --sidebar-color: var(--platform-page);
+    position: sticky;
+    inset-block-start: 0;
+    align-self: flex-start;
+    min-height: 100dvh;
+    padding: 14px 8px 8px;
+    border-color: transparent !important;
+    background: var(--platform-page) !important;
+    box-shadow: none;
+    backdrop-filter: none;
+}
+.platform-sidebar-brand { padding: 0 12px; }
+.platform-console [data-platform-brand] { min-height: 44px; color: var(--platform-text); }
+.platform-console [data-platform-account] { margin-inline: 4px; background: var(--platform-page); }
+.platform-console [data-platform-account] [data-flux-profile] { box-shadow: none; }
+.platform-workspace-navigation { display: grid; gap: 13px; margin-top: 21px; padding-inline: 4px; }
+.platform-navigation-group h2 { margin: 0 0 4px; padding-inline: 10px; color: var(--platform-muted); font-size: .75rem; font-weight: 700; }
+.platform-navigation-group [data-flux-navlist-item] { min-height: 34px; border-radius: 7px; color: var(--platform-muted); }
 .platform-navigation-group [data-flux-navlist-item][data-current] { background: var(--platform-accent-soft) !important; color: var(--platform-text) !important; }
+.platform-navigation-group [data-flux-navlist-item][data-current] svg { color: var(--platform-accent); }
+
+.platform-console-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 64px;
+    max-width: 96rem;
+    margin-inline: auto;
+    padding: 8px 32px;
+}
+.platform-console-mobile-brand { display: none; }
+.platform-console .app-main-inner.platform-console-sheet {
+    min-width: 0;
+    max-width: min(calc(100% - 12px), 96rem);
+    min-height: calc(100dvh - 76px);
+    margin-block-end: 12px;
+    padding: 24px clamp(18px, 2.2vw, 32px) 32px;
+    border: 1px solid var(--platform-border);
+    border-radius: 15px;
+    background: var(--platform-surface);
+}
+.platform-console .platform-primary-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 42px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: var(--platform-gold);
+    color: var(--platform-on-gold);
+    text-align: center;
+    font-weight: 700;
+}
+.platform-console .platform-primary-action:hover { background: #d7a93e; }
+.platform-console .platform-primary-action:disabled { opacity: .48; cursor: not-allowed; }
+.platform-console :is(a, button, summary, select, input, textarea):focus-visible {
+    outline: 2px solid var(--platform-accent);
+    outline-offset: 3px;
+}
+
+@media (max-width: 1023px) {
+    .platform-console .app-sidebar-shell { border-inline-end: 1px solid var(--platform-border) !important; }
+    .platform-navigation-group [data-flux-navlist-item] { min-height: 44px; }
+    .platform-console-bar { padding-inline: 18px; }
+    .platform-console-bar .platform-workspace-breadcrumbs { display: none; }
+    .platform-console-mobile-brand { display: flex; align-items: center; gap: 10px; }
+    .platform-console-mobile-brand strong, .platform-console-mobile-brand small { display: block; line-height: 1.25; }
+    .platform-console-mobile-brand small { color: var(--platform-muted); font-size: .75rem; }
+    .platform-console .platform-console-menu { min-width: 44px; min-height: 44px; background: var(--platform-surface); }
+}
+@media (max-width: 640px) {
+    .platform-console .app-main-inner.platform-console-sheet {
+        max-width: none;
+        margin-block-end: 0;
+        border-inline: 0;
+        border-radius: 0;
+        padding: 18px 16px 28px;
+    }
+}
+
 .platform-settings-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
 .platform-settings-sections { display: grid; gap: 24px; min-width: 0; }
 .platform-settings-tabs { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--platform-border); border-radius: 20px; background: var(--platform-surface); }

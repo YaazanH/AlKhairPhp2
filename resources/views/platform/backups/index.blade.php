@@ -27,7 +27,7 @@
                             @foreach($tenants as $tenant)<option value="{{ $tenant->id }}" @selected((string) old('tenant_id') === (string) $tenant->id) @disabled(!$tenant->isOperational() || blank($tenant->database_name))>{{ $tenant->name }} ({{ $tenant->slug }})</option>@endforeach
                         </select>
                     </label>
-                    <button class="rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white">{{ __('platform.ui.backups.create') }}</button>
+                    <button class="platform-primary-action px-5 py-2">{{ __('platform.ui.backups.create') }}</button>
                     <a href="{{ route('platform.settings.index') }}#backups" class="text-sm text-emerald-700">{{ __('platform-operations.policy') }}</a>
                     <p class="w-full text-sm text-zinc-500" data-operation-busy hidden role="status">{{ __('platform-operations.busy') }}</p>
                 </form>
