@@ -1,12 +1,4 @@
 <div class="flex flex-wrap items-end gap-3 border-b border-current/10 px-5 py-3">
-    <label class="grid gap-1 text-sm">
-        {{ __('activity_attendance.session_date') }}
-        <select id="activity-attendance-date" wire:model.live="attendanceDate" data-searchable="false" class="h-11 max-w-full rounded-xl px-3 text-sm">
-            @foreach ($activityAttendance['sessionStates'] as $date => $state)
-                <option value="{{ $date }}">{{ $date }} · {{ __('activity_attendance.'.$state) }}</option>
-            @endforeach
-        </select>
-    </label>
     @if ($canEditActivitySheet)
         @php
             $cancelled = $activityAttendance['session']?->is_cancelled ?? false;
@@ -28,7 +20,11 @@
             {{ __('activity_attendance.'.($cancelled ? 'restore_session' : 'cancel_session')) }}
         </button>
     @endif
-    @if ($activityAttendance['finalized'])
+    @if (! $selectedGroup)
+        @if ($canRecordAttendance)
+            <p class="admin-grid-meta__summary">{{ __('activity_attendance.group_actions_hint') }}</p>
+        @endif
+    @elseif ($activityAttendance['finalized'])
         <p class="status-text status-text--emerald text-sm">{{ __('activity_attendance.finalized') }}</p>
     @elseif ($canRecordAssessmentScores && $activityAttendance['unfinishedSessions'] === 0)
         <button type="button" wire:click="finalizeAttendance" wire:loading.attr="disabled"

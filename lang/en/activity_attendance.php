@@ -15,6 +15,7 @@ return [
     'grading_method' => 'Grading method',
     'methods' => ['manual' => 'Manual score', 'attendance' => 'Activity attendance'],
     'session_date' => 'Session date',
+    'group_actions_hint' => 'Select a group to manage its session or finalize attendance.',
     'session_status' => 'Session status',
     'attendance_rate' => 'Attendance rate',
     'cancelled' => 'Cancelled',

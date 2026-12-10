@@ -1,10 +1,13 @@
 <x-admin.modal :show="$showQuickResultModal" :title="__('activity_attendance.quick_entry')"
     close-method="closeQuickResultModal" max-width="xl" compact>
-    @php($studentsToMark = $activityAttendance['eligible']->reject(fn ($enrollment) => $activityAttendance['statuses'][$enrollment->id] === 'present'))
+    @php
+        $editableStudents = $activityAttendance['eligible']->filter(fn ($enrollment) => $editableAttendanceGroupIds->contains($enrollment->group_id));
+        $studentsToMark = $editableStudents->reject(fn ($enrollment) => $activityAttendance['statuses'][$enrollment->id] === 'present');
+    @endphp
     <div class="space-y-3">
-        <p class="text-sm">{{ $selectedGroup->name }} · <bdi dir="ltr">{{ $attendanceDate }}</bdi></p>
+        <p class="text-sm">{{ $selectedGroup?->name ?? __('crud.common.filters.all_groups') }} · <bdi dir="ltr">{{ $attendanceDate }}</bdi></p>
         @if ($studentsToMark->isEmpty())
-            <p role="status" class="admin-empty-state">{{ __('activity_attendance.'.($activityAttendance['eligible']->isEmpty() ? 'no_students' : 'all_present')) }}</p>
+            <p role="status" class="admin-empty-state">{{ __('activity_attendance.'.($editableStudents->isEmpty() ? 'no_students' : 'all_present')) }}</p>
         @else
         <label for="assessment-student-entry" class="block text-sm font-medium">{{ __('workflow.assessments.results.quick_entry.student') }}</label>
         <select id="assessment-student-entry" wire:model="quick_enrollment_id"
@@ -16,7 +19,7 @@
             data-search-placeholder="{{ __('workflow.common.student_name_placeholder') }}" data-record-label="person">
             <option value="">{{ __('workflow.assessments.results.quick_entry.select_student') }}</option>
             @foreach ($studentsToMark as $enrollment)
-                <option value="{{ $enrollment->id }}">{{ $enrollment->student?->full_name }}</option>
+                <option value="{{ $enrollment->id }}">{{ $enrollment->student?->full_name }}@unless ($selectedGroup) · {{ $attendanceGroupNames[$enrollment->group_id] }}@endunless</option>
             @endforeach
         </select>
         <p class="admin-grid-meta__summary">{{ __('activity_attendance.quick_entry_help') }}</p>

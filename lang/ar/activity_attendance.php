@@ -15,6 +15,7 @@ return [
     'grading_method' => 'طريقة احتساب الدرجة',
     'methods' => ['manual' => 'إدخال الدرجة يدويًا', 'attendance' => 'حضور نشاط'],
     'session_date' => 'تاريخ الجلسة',
+    'group_actions_hint' => 'اختر مجموعة لإدارة جلستها أو اعتماد حضورها.',
     'session_status' => 'حالة الجلسة',
     'attendance_rate' => 'نسبة الحضور',
     'cancelled' => 'ملغاة',

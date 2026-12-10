@@ -839,6 +839,15 @@ class AssessmentWorkflowTest extends TestCase
             'is_active' => true,
         ]);
         $activity->groupDetails()->create(['group_id' => $otherGroup->id]);
+        $otherStudent = $enrollment->student->replicate(['student_number']);
+        $otherStudent->first_name = 'Other Group';
+        $otherStudent->save();
+        $otherEnrollment = Enrollment::query()->create([
+            'student_id' => $otherStudent->id,
+            'group_id' => $otherGroup->id,
+            'enrolled_at' => '2026-12-01',
+            'status' => 'active',
+        ]);
         $student = $enrollment->student->replicate(['student_number']);
         $student->first_name = 'Later';
         $student->save();
@@ -872,17 +881,32 @@ class AssessmentWorkflowTest extends TestCase
         Volt::test('assessments.results', ['assessment' => $activity])
             ->call('selectGroup', $otherGroup->id)
             ->assertForbidden();
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->assertDontSee($otherStudent->full_name)
+            ->call('markQuickAttendance', $otherEnrollment->id)
+            ->assertNotFound();
         $this->actingAs($manager);
 
         $results = Volt::test('assessments.results', ['assessment' => $activity])
             ->assertSee($otherGroup->name)
             ->assertSet('selectedGroupId', null)
+            ->assertSee($enrollment->student->full_name)
+            ->assertSee($otherStudent->full_name)
+            ->call('openQuickAttendance')
+            ->call('markQuickAttendance', $otherEnrollment->id)
+            ->assertHasNoErrors()
+            ->assertSet('selectedGroupId', null)
+            ->call('closeQuickResultModal')
             ->call('selectGroup', $enrollment->group_id)
+            ->assertDontSee($otherStudent->full_name)
             ->assertDontSee($student->full_name)
             ->set('attendanceDate', '2026-12-04')
             ->assertSee($student->full_name)
             ->call('finalizeAttendance')
             ->assertHasErrors(['attendanceDate']);
+        $otherSheet = $activity->groupDetails()->where('group_id', $otherGroup->id)->firstOrFail()
+            ->attendanceSessions()->where('session_date', '2026-12-02')->firstOrFail();
+        $this->assertSame([$otherEnrollment->id => 'present'], $otherSheet->marks);
 
         $sessions = [
             '2026-11-30' => 'present',

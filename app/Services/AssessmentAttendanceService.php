@@ -30,9 +30,14 @@ class AssessmentAttendanceService
 
     public function enrollments(AssessmentGroup $group): Collection
     {
+        return $this->enrollmentsForGroups($group->assessment, [$group->group_id]);
+    }
+
+    public function enrollmentsForGroups(Assessment $assessment, array $groupIds): Collection
+    {
         return Enrollment::query()->with('student')
-            ->where('group_id', $group->group_id)
-            ->whereDate('enrolled_at', '<=', $group->assessment->attendance_schedule['ends_on'])
+            ->whereIn('group_id', $groupIds)
+            ->whereDate('enrolled_at', '<=', $assessment->attendance_schedule['ends_on'])
             ->where(fn ($query) => $query->whereIn('status', ['active', 'completed'])->orWhereNotNull('left_at'))
             ->get()->sortBy('student.full_name')->values();
     }
