@@ -55,6 +55,8 @@ new class extends Component
 
     public bool $assessment_type_is_scored = true;
 
+    public string $assessment_type_grading_method = 'manual';
+
     public bool $assessment_type_is_active = true;
 
     public bool $showAssessmentTypeModal = false;
@@ -172,6 +174,7 @@ new class extends Component
             ],
             'assessment_type_is_active' => ['boolean'],
             'assessment_type_is_scored' => ['boolean'],
+            'assessment_type_grading_method' => ['required', 'in:manual,attendance'],
             'assessment_type_name' => ['required', 'string', 'max:255'],
         ];
     }
@@ -252,6 +255,7 @@ new class extends Component
         $this->assessment_type_name = $assessmentType->name;
         $this->assessment_type_code = $assessmentType->code;
         $this->assessment_type_is_scored = $assessmentType->is_scored;
+        $this->assessment_type_grading_method = $assessmentType->grading_method;
         $this->assessment_type_is_active = $assessmentType->is_active;
         $this->showAssessmentTypeModal = true;
 
@@ -351,13 +355,17 @@ new class extends Component
         $this->authorizeAssessmentSettings();
 
         $validated = $this->validate($this->assessmentTypeRules());
+        $gradingMethod = $this->assessment_type_editing_id
+            ? AssessmentType::query()->findOrFail($this->assessment_type_editing_id)->grading_method
+            : $validated['assessment_type_grading_method'];
 
         AssessmentType::query()->updateOrCreate(
             ['id' => $this->assessment_type_editing_id],
             [
                 'code' => $validated['assessment_type_code'],
                 'is_active' => $validated['assessment_type_is_active'],
-                'is_scored' => $validated['assessment_type_is_scored'],
+                'grading_method' => $gradingMethod,
+                'is_scored' => $gradingMethod === 'attendance' || $validated['assessment_type_is_scored'],
                 'name' => $validated['assessment_type_name'],
             ],
         );
@@ -545,6 +553,7 @@ new class extends Component
         $this->assessment_type_name = '';
         $this->assessment_type_code = '';
         $this->assessment_type_is_scored = true;
+        $this->assessment_type_grading_method = 'manual';
         $this->assessment_type_is_active = true;
         $this->showAssessmentTypeModal = false;
         $this->resetValidation();
@@ -646,7 +655,10 @@ new class extends Component
                 <form wire:submit="saveAssessmentType" class="space-y-4">
                     <div><label class="mb-1 block text-sm font-medium">{{ __('settings.tracking.fields.name') }}</label><input wire:model="assessment_type_name" type="text" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">@error('assessment_type_name') <div class="mt-1 text-sm text-red-600">{{ $message }}</div> @enderror</div>
                     <div><label class="mb-1 block text-sm font-medium">{{ __('settings.tracking.fields.code') }}</label><input wire:model="assessment_type_code" type="text" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">@error('assessment_type_code') <div class="mt-1 text-sm text-red-600">{{ $message }}</div> @enderror</div>
-                    <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_scored" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_scored') }}</span></label>
+                    @include('livewire.assessments.grading-method')
+                    @if ($assessment_type_grading_method === 'manual')
+                        <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_scored" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_scored') }}</span></label>
+                    @endif
                     <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_active" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_active') }}</span></label>
                     @error('assessmentTypeDelete') <div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ $message }}</div> @enderror
                     <div class="flex gap-3"><button type="submit" class="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-neutral-900">{{ $assessment_type_editing_id ? __('settings.tracking.actions.update_type') : __('settings.tracking.actions.create_type') }}</button>@if ($assessment_type_editing_id)<button type="button" wire:click="cancelAssessmentType" class="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium dark:border-neutral-700">{{ __('crud.common.actions.cancel') }}</button>@endif</div>
@@ -769,7 +781,10 @@ new class extends Component
         <form wire:submit="saveAssessmentType" class="space-y-4">
             <div><label class="mb-1 block text-sm font-medium">{{ __('settings.tracking.fields.name') }}</label><input wire:model="assessment_type_name" type="text" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">@error('assessment_type_name') <div class="mt-1 text-sm text-red-600">{{ $message }}</div> @enderror</div>
             <div><label class="mb-1 block text-sm font-medium">{{ __('settings.tracking.fields.code') }}</label><input wire:model="assessment_type_code" type="text" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">@error('assessment_type_code') <div class="mt-1 text-sm text-red-600">{{ $message }}</div> @enderror</div>
-            <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_scored" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_scored') }}</span></label>
+            @include('livewire.assessments.grading-method')
+            @if ($assessment_type_grading_method === 'manual')
+                <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_scored" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_scored') }}</span></label>
+            @endif
             <label class="flex items-center gap-3 text-sm"><input wire:model="assessment_type_is_active" type="checkbox" class="rounded border-neutral-300 text-neutral-900"><span>{{ __('settings.tracking.fields.is_active') }}</span></label>
             @error('assessmentTypeDelete') <div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ $message }}</div> @enderror
             <div class="flex justify-end gap-3">

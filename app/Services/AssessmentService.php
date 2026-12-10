@@ -25,7 +25,7 @@ class AssessmentService
             ->get(['from_mark', 'to_mark', 'is_fail']);
 
         return [
-            'total_mark' => $bands->isEmpty() ? null : (float) $bands->max('to_mark'),
+            'total_mark' => $type->grading_method === 'attendance' ? 100.0 : ($bands->isEmpty() ? null : (float) $bands->max('to_mark')),
             'pass_mark' => $bands->where('is_fail', false)->isEmpty()
                 ? null
                 : (float) $bands->where('is_fail', false)->min('from_mark'),

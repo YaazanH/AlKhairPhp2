@@ -7,9 +7,12 @@ use App\Models\AssessmentResult;
 use App\Models\AssessmentType;
 use App\Models\Course;
 use App\Models\Group;
+use App\Services\AssessmentAttendanceService;
 use App\Services\AssessmentService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Volt\Component;
 use Livewire\WithPagination;
 
@@ -19,8 +22,10 @@ new class extends Component
     use AuthorizesTeacherAssignments;
     use WithPagination;
 
+    #[Locked]
     public ?int $archiveCourseId = null;
 
+    #[Locked]
     public bool $archiveReadOnly = false;
 
     public ?int $editingId = null;
@@ -38,6 +43,14 @@ new class extends Component
     public string $description = '';
 
     public string $due_at = '';
+
+    public string $attendance_start = '';
+
+    public string $attendance_end = '';
+
+    public string $attendance_frequency = 'daily';
+
+    public array $attendance_weekdays = [];
 
     public string $total_mark = '';
 
@@ -74,6 +87,11 @@ new class extends Component
 
     public function with(): array
     {
+        $attendanceType = $this->isAttendanceType();
+        $scheduleValid = $attendanceType && validator($this->all(), $this->attendanceRules())->passes();
+        $attendanceDates = $scheduleValid
+            ? app(AssessmentAttendanceService::class)->dates($this->attendanceSchedule())
+            : [];
         $groupQuery = $this->scopeGroupsQuery(
             Group::query()
                 ->with(['course', 'academicYear'])
@@ -110,8 +128,16 @@ new class extends Component
         );
 
         $filteredCount = (clone $assessmentQuery)->count();
+        $editingAssessment = $this->editingId ? Assessment::query()->find($this->editingId) : null;
+        $editingHasResults = $editingAssessment && ($editingAssessment->results()->exists()
+            || $editingAssessment->groupDetails()->whereHas('attendanceSessions')->exists());
 
         return [
+            'attendanceType' => $attendanceType,
+            'attendanceDates' => $attendanceDates,
+            'attendanceHasNoDates' => $scheduleValid && $attendanceDates === [],
+            'attendanceScheduleLocked' => $editingAssessment?->attendance_schedule
+                && ($editingHasResults || $editingAssessment->progressionLevels()->exists()),
             'groups' => $availableGroups,
             'courses' => Course::query()
                 ->when($this->archiveCourseId, fn ($query) => $query->whereKey($this->archiveCourseId), fn ($query) => $query->where('is_active', true))
@@ -122,9 +148,7 @@ new class extends Component
             'archiveCourse' => $this->archiveCourseId ? Course::query()->find($this->archiveCourseId) : null,
             'assessments' => $assessmentQuery->paginate($this->perPage),
             'filteredCount' => $filteredCount,
-            'editingHasResults' => $this->editingId
-                ? AssessmentResult::query()->where('assessment_id', $this->editingId)->exists()
-                : false,
+            'editingHasResults' => $editingHasResults,
         ];
     }
 
@@ -240,7 +264,36 @@ new class extends Component
             $rules['group_ids.*'] = ['integer', 'exists:groups,id'];
         }
 
-        return $rules;
+        return $this->isAttendanceType() ? $rules + $this->attendanceRules() : $rules;
+    }
+
+    protected function isAttendanceType(): bool
+    {
+        return AssessmentType::query()->whereKey($this->assessment_type_id)->value('grading_method') === 'attendance';
+    }
+
+    protected function attendanceRules(): array
+    {
+        return [
+            'attendance_start' => ['required', 'date_format:Y-m-d'],
+            'attendance_end' => ['required', 'date_format:Y-m-d', 'after_or_equal:attendance_start'],
+            'attendance_frequency' => ['required', 'in:daily,weekly'],
+            'attendance_weekdays' => ['required_if:attendance_frequency,weekly', 'array', 'max:7'],
+            'attendance_weekdays.*' => ['integer', 'between:1,7', 'distinct'],
+        ];
+    }
+
+    protected function attendanceSchedule(): array
+    {
+        $weekdays = $this->attendance_frequency === 'weekly' ? array_map('intval', $this->attendance_weekdays) : [];
+        sort($weekdays);
+
+        return [
+            'starts_on' => $this->attendance_start,
+            'ends_on' => $this->attendance_end,
+            'frequency' => $this->attendance_frequency,
+            'weekdays' => $weekdays,
+        ];
     }
 
     public function create(): void
@@ -263,7 +316,19 @@ new class extends Component
 
         $validated = $this->validate();
         $groupIds = $this->selectedGroupIds();
+        if ($this->editingId && $validated['group_scope'] === 'all') {
+            $editingAssessment = $this->visibleAssessmentsQuery(Assessment::query())->findOrFail($this->editingId);
+            if ($editingAssessment->attendance_schedule && $editingAssessment->group_scope === 'all' && $this->hasAttendanceHistory($editingAssessment)) {
+                $groupIds = $editingAssessment->groupDetails()->orderBy('id')->pluck('group_id')->map(fn ($id) => (int) $id)->all();
+            }
+        }
         $marks = app(AssessmentService::class)->markRangeForType((int) $validated['assessment_type_id']);
+        $attendanceSchedule = $this->isAttendanceType() ? $this->attendanceSchedule() : null;
+        if ($attendanceSchedule && app(AssessmentAttendanceService::class)->dates($attendanceSchedule) === []) {
+            $this->addError('attendance_weekdays', __('activity_attendance.no_dates'));
+
+            return;
+        }
 
         if ($groupIds === []) {
             $this->addError('group_id', __('workflow.assessments.index.errors.no_groups_selected'));
@@ -290,16 +355,22 @@ new class extends Component
             'assessment_type_id' => $validated['assessment_type_id'],
             'title' => $validated['title'],
             'description' => $validated['description'] ?: null,
-            'due_at' => $validated['due_at'] ?: null,
+            'due_at' => $attendanceSchedule['ends_on'] ?? ($validated['due_at'] ?: null),
+            'attendance_schedule' => $attendanceSchedule,
             'total_mark' => $marks['total_mark'],
             'pass_mark' => $marks['pass_mark'],
             'is_active' => true,
         ];
 
         $assessment = DB::transaction(function () use ($payload, $groupIds): Assessment {
-            $assessment = $this->editingId
-                ? tap($this->visibleAssessmentsQuery(Assessment::query())->findOrFail($this->editingId))->update($payload)
-                : Assessment::query()->create($payload + ['created_by' => auth()->id()]);
+            if ($this->editingId) {
+                $assessment = $this->visibleAssessmentsQuery(Assessment::query())->lockForUpdate()->findOrFail($this->editingId);
+                $this->authorizeTeacherAssessmentAccess($assessment);
+                $this->ensureAttendanceScheduleCanChange($assessment, $payload, $groupIds);
+                $assessment->update($payload);
+            } else {
+                $assessment = Assessment::query()->create($payload + ['created_by' => auth()->id()]);
+            }
 
             $this->syncAssessmentGroups($assessment, $groupIds);
 
@@ -346,6 +417,10 @@ new class extends Component
         $this->title = $assessment->title;
         $this->description = $assessment->description ?? '';
         $this->due_at = $assessment->due_at?->format('Y-m-d') ?? '';
+        $this->attendance_start = $assessment->attendance_schedule['starts_on'] ?? '';
+        $this->attendance_end = $assessment->attendance_schedule['ends_on'] ?? '';
+        $this->attendance_frequency = $assessment->attendance_schedule['frequency'] ?? 'daily';
+        $this->attendance_weekdays = array_map('strval', $assessment->attendance_schedule['weekdays'] ?? []);
         $this->syncMarksFromScoreBands();
         $this->showForm = true;
 
@@ -362,6 +437,7 @@ new class extends Component
         $this->title = '';
         $this->description = '';
         $this->due_at = '';
+        $this->reset(['attendance_start', 'attendance_end', 'attendance_frequency', 'attendance_weekdays']);
         $this->total_mark = '';
         $this->pass_mark = '';
         $this->showGroupPicker = false;
@@ -392,18 +468,15 @@ new class extends Component
         abort_if($this->archiveReadOnly, 403);
         $this->authorizePermission('assessments.delete');
 
-        $assessment = $this->visibleAssessmentsQuery(
-            Assessment::query()->with('group')->withCount('results')
-        )->findOrFail($assessmentId);
-        $this->authorizeTeacherAssessmentAccess($assessment);
-
-        if ($assessment->results_count > 0) {
-            $this->addError('delete', __('workflow.assessments.index.errors.delete_results'));
-
-            return;
-        }
-
-        DB::transaction(function () use ($assessment): void {
+        DB::transaction(function () use ($assessmentId): void {
+            $assessment = $this->visibleAssessmentsQuery(Assessment::query())->lockForUpdate()->findOrFail($assessmentId);
+            $this->authorizeTeacherAssessmentAccess($assessment);
+            if ($assessment->results()->exists()) {
+                throw ValidationException::withMessages(['delete' => __('workflow.assessments.index.errors.delete_results')]);
+            }
+            if ($assessment->groupDetails()->whereHas('attendanceSessions')->exists()) {
+                throw ValidationException::withMessages(['delete' => __('activity_attendance.schedule_locked')]);
+            }
             $assessment->groupDetails()->delete();
             $assessment->delete();
         });
@@ -495,6 +568,31 @@ new class extends Component
             );
         }
     }
+
+    protected function ensureAttendanceScheduleCanChange(Assessment $assessment, array $payload, array $groupIds): void
+    {
+        if (! $assessment->attendance_schedule && ! $payload['attendance_schedule']) {
+            return;
+        }
+
+        $currentGroups = $assessment->groupDetails()->pluck('group_id')->map(fn ($id) => (int) $id)->all();
+        sort($currentGroups);
+        sort($groupIds);
+        $scheduleChanged = $assessment->attendance_schedule != $payload['attendance_schedule']
+            || (int) $assessment->assessment_type_id !== (int) $payload['assessment_type_id']
+            || $currentGroups !== $groupIds;
+
+        if ($scheduleChanged && $this->hasAttendanceHistory($assessment)) {
+            throw ValidationException::withMessages(['attendanceSchedule' => __('activity_attendance.schedule_locked')]);
+        }
+    }
+
+    protected function hasAttendanceHistory(Assessment $assessment): bool
+    {
+        return $assessment->results()->exists()
+            || $assessment->groupDetails()->whereHas('attendanceSessions')->exists()
+            || $assessment->progressionLevels()->exists();
+    }
 }; ?>
 
 <div class="page-stack">
@@ -535,20 +633,30 @@ new class extends Component
                             <input wire:model="title" type="text" class="assessment-form__course-height-control w-full rounded-xl border border-neutral-300 px-3 text-sm dark:border-neutral-700 dark:bg-neutral-900">
                             @error('title') <div class="mt-1 text-sm text-red-600">{{ $message }}</div> @enderror
                         </div>
+                        @unless ($attendanceType)
                         <div>
                             <label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.due_at') }}</label>
                             <input wire:model="due_at" type="date" class="assessment-form__course-height-control w-full rounded-xl px-3 text-sm">
                             @error('due_at')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror
                         </div>
+                        @endunless
                     </div>
 
                     <div class="grid gap-4 md:grid-cols-[minmax(0,1fr)_9rem_9rem] md:items-end">
-                        <div><label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.assessment_type') }}</label><select wire:model.live="assessment_type_id" class="h-11 w-full rounded-lg px-3 text-sm"><option value="">{{ __('workflow.assessments.index.form.select_type') }}</option>@foreach ($types as $type)<option value="{{ $type->id }}">{{ $type->name }}</option>@endforeach</select>@error('assessment_type_id')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror</div>
+                        <div><label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.assessment_type') }}</label><select wire:model.live="assessment_type_id" @disabled($attendanceScheduleLocked) class="h-11 w-full rounded-lg px-3 text-sm"><option value="">{{ __('workflow.assessments.index.form.select_type') }}</option>@foreach ($types as $type)<option value="{{ $type->id }}">{{ $type->name }}</option>@endforeach</select>@error('assessment_type_id')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror</div>
                         <div><label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.pass_mark') }}</label><div class="assessment-form__course-height-control flex items-center rounded-xl border border-white/10 px-3 text-sm font-semibold text-white">{{ $pass_mark !== '' ? $pass_mark : '—' }}</div></div>
                         <div><label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.total_mark') }}</label><div class="assessment-form__course-height-control flex items-center rounded-xl border border-white/10 px-3 text-sm font-semibold text-white">{{ $total_mark !== '' ? $total_mark : '—' }}</div></div>
                     </div>
 
-                    <div class="grid gap-4 md:grid-cols-2">
+                    @if ($attendanceType)
+                        @include('livewire.assessments.attendance-schedule')
+                    @endif
+                    @error('attendanceSchedule') <p role="alert" class="text-sm text-red-400">{{ $message }}</p> @enderror
+                    @if ($attendanceScheduleLocked && ! $errors->has('attendanceSchedule'))
+                        <p class="admin-grid-meta__summary">{{ __('activity_attendance.schedule_locked') }}</p>
+                    @endif
+
+                    <fieldset @disabled($attendanceScheduleLocked) class="grid gap-4 md:grid-cols-2">
                         <div><label for="assessment-group-course" class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.course') }}</label><select id="assessment-group-course" wire:model.live="groupCourseFilter" required data-clearable="false" data-search-selection-required="true" data-hide-placeholder-option="true" class="w-full rounded-lg px-3 py-2 text-sm" data-record-label="course"><option value="" disabled hidden>{{ __('crud.common.select') }}</option>@foreach ($courses as $course)<option value="{{ $course->id }}">{{ $course->name }}</option>@endforeach</select>@error('groupCourseFilter')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror</div>
                         <div>
                             <label class="mb-1 block text-sm font-medium">{{ __('workflow.assessments.index.form.groups') }}</label>
@@ -563,7 +671,7 @@ new class extends Component
                             @error('group_id')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror
                             @error('group_ids')<div class="mt-1 text-sm text-red-600">{{ $message }}</div>@enderror
                         </div>
-                    </div>
+                    </fieldset>
 
                     @error('delete') <div class="rounded-2xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-sm text-red-200">{{ $message }}</div> @enderror
 
@@ -571,7 +679,7 @@ new class extends Component
                         <x-admin.save-button :label="$editingId ? __('workflow.assessments.index.form.update_submit') : __('crud.common.actions.save')" data-assessment-save-action />
                         @if ($editingId)
                             @can('assessments.delete')
-                                <x-delete-action-button wire:click="delete({{ $editingId }})" wire:confirm="{{ __('crud.common.confirm_delete.message') }}" @disabled($editingHasResults) class="disabled:cursor-not-allowed disabled:opacity-40" :label="__('crud.common.actions.delete')" data-assessment-delete-action />
+                                <x-delete-action-button wire:click="delete({{ $editingId }})" wire:confirm="{{ __('crud.common.confirm_delete.message') }}" :disabled="$editingHasResults" class="disabled:cursor-not-allowed disabled:opacity-40" :label="__('crud.common.actions.delete')" data-assessment-delete-action />
                             @endcan
                         @endif
                     </div>

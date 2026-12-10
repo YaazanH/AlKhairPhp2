@@ -1561,10 +1561,14 @@ function enhanceSearchableSelect(select) {
         event.preventDefault();
         event.stopPropagation();
 
-        const highlighted = list.querySelector('.searchable-select__option--highlighted');
+        const selectOnEnter = select.dataset.selectSingleResultOnEnter === 'true' && event.key === 'Enter';
+        const options = selectOnEnter && search.value.trim() ? searchableSelectOptionButtons(list) : [];
+        const highlighted = list.querySelector('.searchable-select__option--highlighted')
+            ?? (options.length === 1 ? options[0] : null);
 
         if (highlighted instanceof HTMLButtonElement) {
             highlighted.click();
+            if (selectOnEnter) return;
         } else {
             closeSearchableSelect(wrapper);
         }

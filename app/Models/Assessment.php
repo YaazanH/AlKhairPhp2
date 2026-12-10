@@ -21,6 +21,7 @@ class Assessment extends Model
         'description',
         'scheduled_at',
         'due_at',
+        'attendance_schedule',
         'total_mark',
         'pass_mark',
         'is_active',
@@ -33,6 +34,7 @@ class Assessment extends Model
         return [
             'scheduled_at' => 'datetime',
             'due_at' => 'datetime',
+            'attendance_schedule' => 'array',
             'total_mark' => 'decimal:2',
             'pass_mark' => 'decimal:2',
             'is_active' => 'boolean',

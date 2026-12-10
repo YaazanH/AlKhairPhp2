@@ -13,6 +13,7 @@ class AssessmentType extends Model
     protected $fillable = [
         'name',
         'code',
+        'grading_method',
         'is_scored',
         'is_active',
     ];

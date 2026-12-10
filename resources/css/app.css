@@ -3213,6 +3213,15 @@ table.table--single-row-actions > colgroup > col.single-row-action__visible-colu
     flex-basis: 1.35rem;
 }
 
+.activity-attendance-weekday,
+.activity-attendance-schedule {
+    border: 1px solid color-mix(in srgb, var(--app-text) 17%, transparent);
+}
+
+.activity-attendance-weekday:has(input:checked) {
+    border-color: var(--app-text);
+}
+
 .attendance-quick-action > svg {
     width: 1.15rem;
     height: 1.15rem;

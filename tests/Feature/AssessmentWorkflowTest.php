@@ -14,6 +14,7 @@ use App\Models\ParentProfile;
 use App\Models\PointTransaction;
 use App\Models\PointType;
 use App\Models\Student;
+use App\Models\StudentAttendanceRecord;
 use App\Models\Teacher;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -798,6 +799,157 @@ class AssessmentWorkflowTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertTrue($assessment->fresh()->is_active);
+    }
+
+    public function test_recurring_activity_attendance_finalizes_and_corrects_points_without_daily_attendance(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 3));
+        [, $enrollment] = $this->assessmentContext();
+        $activityType = AssessmentType::query()->where('code', 'activity-attendance')->firstOrFail();
+        $mainAttendanceCount = StudentAttendanceRecord::query()->count();
+
+        Volt::test('assessments.index')
+            ->call('create')
+            ->set('title', 'Reading Club Attendance')
+            ->set('assessment_type_id', $activityType->id)
+            ->set('attendance_start', '2026-11-30')
+            ->set('attendance_end', '2026-12-10')
+            ->set('attendance_frequency', 'weekly')
+            ->call('save')
+            ->assertHasErrors(['attendance_weekdays'])
+            ->set('attendance_weekdays', ['1', '3', '5'])
+            ->assertSee('2026-12-09')
+            ->assertDontSee('2026-12-10')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $activity = Assessment::query()->where('title', 'Reading Club Attendance')->firstOrFail();
+        $otherTeacher = Teacher::query()->create([
+            'first_name' => 'Other',
+            'last_name' => 'Teacher',
+            'phone' => '0944000202',
+            'status' => 'active',
+        ]);
+        $otherGroup = Group::query()->create([
+            'course_id' => $enrollment->group->course_id,
+            'academic_year_id' => $enrollment->group->academic_year_id,
+            'teacher_id' => $otherTeacher->id,
+            'name' => 'Other Activity Group',
+            'capacity' => 12,
+            'is_active' => true,
+        ]);
+        $activity->groupDetails()->create(['group_id' => $otherGroup->id]);
+        $student = $enrollment->student->replicate(['student_number']);
+        $student->first_name = 'Later';
+        $student->save();
+        $laterEnrollment = Enrollment::query()->create([
+            'student_id' => $student->id,
+            'group_id' => $enrollment->group_id,
+            'enrolled_at' => '2026-12-04',
+            'status' => 'active',
+        ]);
+
+        $manager = auth()->user();
+        $teacherUser = User::factory()->create();
+        $teacherUser->assignRole('teacher');
+        $enrollment->group->teacher->update(['user_id' => $teacherUser->id]);
+        $this->actingAs($teacherUser);
+        Volt::test('assessments.index')->assertSee($activity->title);
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->assertSet('selectedGroupId', $enrollment->group_id)
+            ->assertDontSee($otherGroup->name)
+            ->set('attendanceDate', '2026-12-04')
+            ->call('openQuickAttendance')
+            ->assertSet('showQuickResultModal', true)
+            ->call('markQuickAttendance', $enrollment->id)
+            ->assertSet('showQuickResultModal', true)
+            ->assertHasNoErrors()
+            ->call('finalizeAttendance')
+            ->assertForbidden();
+        $sheet = $activity->groupDetails()->where('group_id', $enrollment->group_id)->firstOrFail()
+            ->attendanceSessions()->where('session_date', '2026-12-04')->firstOrFail();
+        $this->assertSame('absent', $sheet->marks[$laterEnrollment->id]);
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->call('selectGroup', $otherGroup->id)
+            ->assertForbidden();
+        $this->actingAs($manager);
+
+        $results = Volt::test('assessments.results', ['assessment' => $activity])
+            ->assertSee($otherGroup->name)
+            ->assertSet('selectedGroupId', null)
+            ->call('selectGroup', $enrollment->group_id)
+            ->assertDontSee($student->full_name)
+            ->set('attendanceDate', '2026-12-04')
+            ->assertSee($student->full_name)
+            ->call('finalizeAttendance')
+            ->assertHasErrors(['attendanceDate']);
+
+        $sessions = [
+            '2026-11-30' => 'present',
+            '2026-12-02' => 'present',
+            '2026-12-04' => 'present',
+            '2026-12-07' => 'absent',
+        ];
+        foreach ($sessions as $date => $mark) {
+            $marks = [$enrollment->id => $mark];
+            if ($date >= '2026-12-04') {
+                $marks[$laterEnrollment->id] = 'present';
+            }
+            $results->set('attendanceDate', $date)
+                ->set('attendanceMarks', $marks)
+                ->call('saveAttendanceSheet')
+                ->assertHasNoErrors();
+        }
+
+        $results->set('attendanceDate', '2026-12-09')
+            ->call('toggleAttendanceCancellation')
+            ->assertHasNoErrors()
+            ->assertSee('data-assessment-status="cancelled"', false)
+            ->set('resultStatusFilter', 'present')
+            ->assertSee(__('activity_attendance.no_matches'))
+            ->assertDontSee('data-assessment-status="cancelled"', false);
+        $this->assertSame(0, $activity->results()->count());
+        $results->call('finalizeAttendance')->assertHasNoErrors();
+
+        $result = $activity->results()->where('enrollment_id', $enrollment->id)->firstOrFail();
+        $this->assertSame('75.00', $result->score);
+        $this->assertSame('100.00', $activity->results()->where('enrollment_id', $laterEnrollment->id)->value('score'));
+        $this->assertSame(8, (int) PointTransaction::query()->where('source_type', 'assessment_result')
+            ->where('source_id', $result->id)->effectiveActive()->sum('points'));
+
+        $results->set('attendanceDate', '2026-12-07')
+            ->set('attendanceMarks.'.$enrollment->id, 'present')
+            ->call('saveAttendanceSheet')
+            ->assertHasNoErrors()
+            ->call('finalizeAttendance')
+            ->assertHasNoErrors();
+        $this->assertSame('100.00', $result->fresh()->score);
+        $this->assertSame(10, (int) PointTransaction::query()->where('source_type', 'assessment_result')
+            ->where('source_id', $result->id)->effectiveActive()->sum('points'));
+        $results->set('attendanceDate', '2026-12-09')
+            ->call('toggleAttendanceCancellation')
+            ->assertHasNoErrors();
+        $this->assertSame('80.00', $result->fresh()->score);
+        $this->assertSame(8, (int) PointTransaction::query()->where('source_type', 'assessment_result')
+            ->where('source_id', $result->id)->effectiveActive()->sum('points'));
+        $this->assertSame($mainAttendanceCount, StudentAttendanceRecord::query()->count());
+
+        Group::query()->create([
+            'course_id' => $enrollment->group->course_id,
+            'academic_year_id' => $enrollment->group->academic_year_id,
+            'teacher_id' => $otherTeacher->id,
+            'name' => 'New Group Added After Attendance',
+            'capacity' => 12,
+            'is_active' => true,
+        ]);
+        Volt::test('assessments.index')
+            ->call('edit', $activity->id)
+            ->assertSee(__('activity_attendance.schedule_locked'))
+            ->set('title', 'Updated Activity Title')
+            ->call('save')
+            ->assertHasNoErrors();
+        $this->assertSame('Updated Activity Title', $activity->fresh()->title);
+        $this->assertSame(2, $activity->groups()->count());
     }
 
     private function assessmentContext(bool $authenticate = true): array

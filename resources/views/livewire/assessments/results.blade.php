@@ -3,15 +3,21 @@
 use App\Livewire\Concerns\AuthorizesPermissions;
 use App\Livewire\Concerns\AuthorizesTeacherAssignments;
 use App\Models\Assessment;
+use App\Models\AssessmentAttendanceSession;
+use App\Models\AssessmentGroup;
 use App\Models\AssessmentResult;
 use App\Models\Course;
 use App\Models\Enrollment;
 use App\Models\Group;
 use App\Models\PointTransaction;
+use App\Services\AssessmentAttendanceService;
 use App\Services\AssessmentService;
 use App\Services\PointLedgerService;
+use App\Services\Landlord\CurrentModuleAccess;
 use App\Support\ArabicSearch;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Volt\Component;
 
 new class extends Component
@@ -29,7 +35,15 @@ new class extends Component
 
     public string $resultStatusFilter = 'all';
 
+    #[Locked]
     public ?int $selectedGroupId = null;
+
+    public string $attendanceDate = '';
+
+    public array $attendanceMarks = [];
+
+    #[Locked]
+    public string $attendanceRevision = '';
 
     public string $quick_enrollment_id = '';
 
@@ -41,8 +55,10 @@ new class extends Component
 
     public string $sortDirection = 'asc';
 
+    #[Locked]
     public ?int $archiveCourseId = null;
 
+    #[Locked]
     public bool $archiveReadOnly = false;
 
     protected array $sortableFields = [
@@ -71,13 +87,19 @@ new class extends Component
         $this->currentAssessment = $assessmentQuery->findOrFail($assessment->id);
 
         $this->authorizeTeacherAssessmentAccess($this->currentAssessment);
-        $groupIds = $this->assessmentGroupIds();
+        $groupIds = $this->currentAssessment->attendance_schedule
+            ? $this->assessmentGroups()->pluck('id')->all()
+            : $this->assessmentGroupIds();
 
         if (count($groupIds) === 1) {
             $this->selectedGroupId = $groupIds[0];
         }
 
-        $this->loadResults();
+        if ($this->currentAssessment->attendance_schedule) {
+            $this->loadAttendanceSheet();
+        } else {
+            $this->loadResults();
+        }
     }
 
     public function with(): array
@@ -97,6 +119,7 @@ new class extends Component
 
         if ($this->selectedGroupId === null && $assessmentGroups->count() === 1) {
             $this->selectedGroupId = (int) $assessmentGroups->first()->id;
+            $this->loadAttendanceSheet();
         }
 
         $selectedGroup = $this->selectedGroupId
@@ -104,7 +127,7 @@ new class extends Component
             : null;
         $enrollments = collect();
 
-        if ($selectedGroup) {
+        if ($selectedGroup && ! $this->currentAssessment->attendance_schedule) {
             $enrollmentsQuery = Enrollment::query()
                 ->with(['student', 'assessmentResults' => fn ($query) => $query->where('assessment_id', $this->currentAssessment->id)])
                 ->where('group_id', $selectedGroup->id)
@@ -137,13 +160,34 @@ new class extends Component
             $enrollments = $this->sortedEnrollments($enrollmentsQuery->get());
         }
 
-        $quickEntryEnrollments = Enrollment::query()
+        $quickEntryEnrollments = $this->currentAssessment->attendance_schedule ? collect() : Enrollment::query()
             ->with(['student', 'group.course'])
             ->whereIn('group_id', $assessmentGroups->pluck('id'))
             ->whereIn('status', $this->archiveReadOnly ? ['active', 'completed'] : ['active'])
             ->get()
             ->sortBy(fn (Enrollment $enrollment) => mb_strtolower((string) ($enrollment->student?->full_name ?? '')))
             ->values();
+
+        $activityAttendance = $this->attendanceView($selectedGroup);
+        $groupPresentCounts = $activityAttendance === [] ? collect() : $this->currentAssessment->groupDetails()
+            ->whereIn('group_id', $assessmentGroups->modelKeys())
+            ->with(['attendanceSessions' => fn ($query) => $query->where('session_date', $this->attendanceDate)->where('is_cancelled', false)])
+            ->get()
+            ->mapWithKeys(fn (AssessmentGroup $group) => [
+                $group->group_id => collect($group->attendanceSessions->first()?->marks)->filter(fn ($mark) => $mark === 'present')->count(),
+            ]);
+        $canRecordAttendance = ! $this->archiveReadOnly && $this->canPermission('assessment-results.record');
+        $canRecordScores = $canRecordAttendance && $this->canPermission('assessment-results.record-scores');
+        if ($activityAttendance !== []) {
+            $enrollments = $activityAttendance['eligible']
+                ->filter(fn (Enrollment $enrollment) => blank($this->search) || ArabicSearch::matchesAllTokens($enrollment->student?->full_name ?? '', $this->search))
+                ->filter(fn (Enrollment $enrollment) => $this->resultStatusFilter === 'all' || $this->resultStatusFilter === $activityAttendance['statuses'][$enrollment->id])
+                ->sortBy(fn (Enrollment $enrollment) => match ($this->sortField) {
+                    'score' => $activityAttendance['summaries'][$enrollment->id]['score'] ?? -1,
+                    'status' => $activityAttendance['statuses'][$enrollment->id],
+                    default => mb_strtolower($enrollment->student?->full_name ?? ''),
+                }, descending: $this->sortDirection === 'desc')->values();
+        }
 
         return [
             'assessmentRecord' => $this->currentAssessment->fresh(['group.course', 'groups.course', 'type']),
@@ -169,8 +213,12 @@ new class extends Component
                 ->avg('score'),
             'totalSavedResults' => $assessmentGroups->sum('assessment_results_count'),
             'totalPassedStudents' => $assessmentGroups->sum('assessment_passed_count'),
-            'canRecordAssessmentScores' => ! $this->archiveReadOnly && $this->canPermission('assessment-results.record')
-                && $this->canPermission('assessment-results.record-scores'),
+            'canRecordAssessmentScores' => $canRecordScores,
+            'canRecordAttendance' => $canRecordAttendance,
+            'canEditActivitySheet' => $activityAttendance !== [] && ($activityAttendance['finalized'] ? $canRecordScores : $canRecordAttendance),
+            'activityAttendance' => $activityAttendance,
+            'activityPointsEnabled' => $activityAttendance !== [] && app(CurrentModuleAccess::class)->enabled('points_rewards'),
+            'groupPresentCounts' => $groupPresentCounts,
         ];
     }
 
@@ -187,6 +235,195 @@ new class extends Component
         $this->search = '';
         $this->resultStatusFilter = 'all';
         $this->resetValidation();
+        $this->loadAttendanceSheet();
+    }
+
+    public function updatedAttendanceDate(): void
+    {
+        $this->resetValidation();
+        $this->resultStatusFilter = 'all';
+        $this->loadAttendanceSheet();
+    }
+
+    public function openQuickAttendance(): void
+    {
+        $this->authorizePermission('assessment-results.record');
+        abort_if($this->archiveReadOnly || ! $this->currentAssessment->attendance_schedule, 403);
+        if (! $this->selectedGroupId) {
+            $this->addError('selectedGroupId', __('workflow.assessments.results.groups.select_first'));
+
+            return;
+        }
+        $this->withAttendanceGroup(function (): void {
+            $this->quick_enrollment_id = '';
+            $this->showQuickResultModal = true;
+        });
+        $this->js('window.scheduleAssessmentQuickScoreStudentFocus?.()');
+    }
+
+    public function markQuickAttendance(int $enrollmentId): void
+    {
+        $this->changeActivityMark($enrollmentId, 'present');
+        $this->quick_enrollment_id = '';
+        $this->dispatch('assessment-quick-score-saved');
+    }
+
+    public function markActivityAbsent(int $enrollmentId): void
+    {
+        $this->changeActivityMark($enrollmentId, 'absent');
+    }
+
+    protected function changeActivityMark(int $enrollmentId, string $mark): void
+    {
+        $this->withAttendanceGroup(function (AssessmentGroup $group, AssessmentAttendanceService $service, ?int $teacherId) use ($enrollmentId, $mark): void {
+            abort_unless(in_array($this->attendanceDate, $service->dates($group->assessment->attendance_schedule), true), 404);
+            $enrollment = $service->enrollments($group)->firstWhere('id', $enrollmentId);
+            abort_unless($enrollment && $service->eligibleOn($enrollment, $this->attendanceDate), 404);
+            $session = $group->attendanceSessions()->where('session_date', $this->attendanceDate)->first();
+            if ($session?->is_cancelled) {
+                throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.cancelled')]);
+            }
+            $marks = $session?->marks ?? [];
+            $marks[$enrollmentId] = $mark;
+            $service->saveSheet($group, $this->attendanceDate, $marks, null, $teacherId);
+        });
+
+        $this->loadAttendanceSheet();
+        session()->flash('status', __('activity_attendance.saved'));
+    }
+
+    public function saveAttendanceSheet(): void
+    {
+        $marks = $this->validate([
+            'attendanceMarks' => ['array'],
+            'attendanceMarks.*' => ['nullable', 'in:present,absent'],
+        ])['attendanceMarks'];
+        $this->updateAttendanceSheet($marks);
+    }
+
+    public function toggleAttendanceCancellation(): void
+    {
+        $this->updateAttendanceSheet([], true);
+        $this->resultStatusFilter = 'all';
+    }
+
+    public function finalizeAttendance(): void
+    {
+        $this->withAttendanceGroup(function (AssessmentGroup $group, AssessmentAttendanceService $service, ?int $teacherId): void {
+            $service->finalize($group, $teacherId);
+        }, finalizing: true);
+
+        session()->flash('status', __('activity_attendance.finalized'));
+    }
+
+    protected function updateAttendanceSheet(array $marks, bool $toggleCancellation = false): void
+    {
+        $this->withAttendanceGroup(function (AssessmentGroup $group, AssessmentAttendanceService $service, ?int $teacherId) use ($marks, $toggleCancellation): void {
+            abort_unless(in_array($this->attendanceDate, $service->dates($group->assessment->attendance_schedule), true), 404);
+            $session = $group->attendanceSessions()->where('session_date', $this->attendanceDate)->first();
+            if ($this->attendanceRevision !== $this->attendanceRevisionFor($session)) {
+                $this->loadAttendanceSheet();
+
+                throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.stale')]);
+            }
+
+            $cancelled = $toggleCancellation ? ! $session?->is_cancelled : null;
+            $service->saveSheet($group, $this->attendanceDate, $marks, $cancelled, $teacherId);
+        });
+
+        $this->loadAttendanceSheet();
+        session()->flash('status', __('activity_attendance.saved'));
+    }
+
+    protected function withAttendanceGroup(\Closure $callback, bool $finalizing = false): void
+    {
+        abort_if($this->archiveReadOnly, 403);
+        $this->authorizePermission('assessment-results.record');
+
+        DB::transaction(function () use ($callback, $finalizing): void {
+            $assessment = Assessment::query()->lockForUpdate()->findOrFail($this->currentAssessment->id);
+            $this->authorizeTeacherAssessmentAccess($assessment);
+            abort_unless($assessment->attendance_schedule && ! $assessment->course_finished_at, 403);
+
+            $groupDetail = $assessment->groupDetails()->with('group.course')->where('group_id', $this->selectedGroupId)->firstOrFail();
+            $this->authorizeTeacherGroupAccess($groupDetail->group);
+            abort_if($groupDetail->group->course?->finished_at, 403);
+            if ($finalizing || $groupDetail->attendance_finalized_at) {
+                $this->authorizePermission('assessment-results.record-scores');
+            }
+            $groupDetail->setRelation('assessment', $assessment);
+            $teacherId = auth()->user()?->teacherProfile?->id ?: $groupDetail->group->teacher_id;
+
+            $callback($groupDetail, app(AssessmentAttendanceService::class), $teacherId);
+        });
+    }
+
+    protected function loadAttendanceSheet(): void
+    {
+        if (! $this->currentAssessment->attendance_schedule || ! $this->selectedGroupId) {
+            return;
+        }
+
+        $dates = app(AssessmentAttendanceService::class)->dates($this->currentAssessment->attendance_schedule);
+        if (! in_array($this->attendanceDate, $dates, true)) {
+            $this->attendanceDate = collect($dates)->last(fn ($date) => $date <= today()->toDateString()) ?? ($dates[0] ?? '');
+        }
+
+        $group = $this->currentAssessment->groupDetails()->with('group')->where('group_id', $this->selectedGroupId)->firstOrFail();
+        $this->authorizeTeacherGroupAccess($group->group);
+        $session = $group->attendanceSessions()->where('session_date', $this->attendanceDate)->first();
+        $this->attendanceMarks = $session?->marks ?? [];
+        $this->attendanceRevision = $this->attendanceRevisionFor($session);
+    }
+
+    protected function attendanceRevisionFor(?AssessmentAttendanceSession $session): string
+    {
+        return hash('sha256', json_encode([$this->selectedGroupId, $this->attendanceDate, $session?->is_cancelled, $session?->marks]));
+    }
+
+    protected function attendanceView(?Group $selectedGroup): array
+    {
+        if (! $this->currentAssessment->attendance_schedule || ! $selectedGroup) {
+            return [];
+        }
+
+        $group = $this->currentAssessment->groupDetails()->where('group_id', $selectedGroup->id)->firstOrFail();
+        $group->setRelation('assessment', $this->currentAssessment);
+        $service = app(AssessmentAttendanceService::class);
+        $dates = $service->dates($this->currentAssessment->attendance_schedule);
+        $sessions = $group->attendanceSessions()->get()->keyBy('session_date');
+        $enrollments = $service->enrollments($group);
+        $today = today()->toDateString();
+        $sessionStates = collect($dates)->mapWithKeys(function (string $date) use ($sessions, $enrollments, $service, $today): array {
+            $session = $sessions->get($date);
+            $marks = $session?->marks ?? [];
+            $state = match (true) {
+                (bool) $session?->is_cancelled => 'cancelled',
+                $session === null && $date > $today => 'upcoming',
+                $session === null => 'pending',
+                $enrollments->contains(fn (Enrollment $enrollment) => ! isset($marks[$enrollment->id]) && $service->eligibleOn($enrollment, $date)) => 'in_progress',
+                default => 'saved_sheet',
+            };
+
+            return [$date => $state];
+        });
+
+        $session = $sessions->get($this->attendanceDate);
+        $marks = $session?->marks ?? [];
+        $eligible = $enrollments->filter(fn (Enrollment $enrollment) => $service->eligibleOn($enrollment, $this->attendanceDate));
+
+        return [
+            'sessionStates' => $sessionStates,
+            'unfinishedSessions' => $sessionStates->reject(fn (string $state) => in_array($state, ['cancelled', 'saved_sheet'], true))->count(),
+            'session' => $session,
+            'eligible' => $eligible,
+            'statuses' => $eligible->mapWithKeys(fn (Enrollment $enrollment) => [
+                $enrollment->id => $session?->is_cancelled ? 'cancelled' : ($marks[$enrollment->id] ?? 'absent'),
+            ]),
+            'enrollments' => $enrollments,
+            'summaries' => $service->summaries($enrollments, $dates, $sessions),
+            'finalized' => $group->attendance_finalized_at !== null,
+        ];
     }
 
     public function sortBy(string $field): void
@@ -205,7 +442,7 @@ new class extends Component
 
     public function saveResults(): void
     {
-        abort_if($this->archiveReadOnly, 403);
+        abort_if($this->archiveReadOnly || $this->currentAssessment->attendance_schedule, 403);
         $this->authorizeScoreRecording();
         $this->authorizeTeacherAssessmentAccess($this->currentAssessment);
 
@@ -264,7 +501,7 @@ new class extends Component
 
     public function saveEnrollmentResult(int $enrollmentId): void
     {
-        abort_if($this->archiveReadOnly, 403);
+        abort_if($this->archiveReadOnly || $this->currentAssessment->attendance_schedule, 403);
         $this->authorizeScoreRecording();
         $this->authorizeTeacherAssessmentAccess($this->currentAssessment);
 
@@ -341,7 +578,7 @@ new class extends Component
 
     public function openQuickResultModal(): void
     {
-        abort_if($this->archiveReadOnly, 403);
+        abort_if($this->archiveReadOnly || $this->currentAssessment->attendance_schedule, 403);
         $this->authorizeScoreRecording();
         $this->quick_enrollment_id = '';
         $this->quick_score = '';
@@ -359,7 +596,7 @@ new class extends Component
 
     public function saveQuickResult(): void
     {
-        abort_if($this->archiveReadOnly, 403);
+        abort_if($this->archiveReadOnly || $this->currentAssessment->attendance_schedule, 403);
         $this->authorizeScoreRecording();
         $this->authorizeTeacherAssessmentAccess($this->currentAssessment);
 
@@ -598,7 +835,13 @@ new class extends Component
                 <div class="assessment-results-card-actions mt-3">
                     @if (! $archiveReadOnly && auth()->user()->can('assessments.update'))<x-edit-action-button :href="route('assessments.index', ['edit' => $assessmentRecord->id, 'return_to' => 'results'])" wire:navigate :label="__('crud.common.actions.edit')" data-assessment-edit-action />@endif
                     <a href="{{ route('assessments.results.pdf', array_filter(['assessment' => $assessmentRecord, 'archive_course_id' => $archiveCourseId])) }}" target="_blank" rel="noopener" class="admin-icon-button" title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></a>
-                    @if($canRecordAssessmentScores)<button type="button" wire:click="openQuickResultModal" class="admin-icon-button admin-icon-button--accent assessment-results-card-actions__add" title="{{ __('workflow.assessments.results.student_entry.title') }}" aria-label="{{ __('workflow.assessments.results.student_entry.title') }}" data-assessment-add-result-action><x-admin-action-icon name="add" /></button>@endif
+                    @if ($assessmentRecord->attendance_schedule && ($canEditActivitySheet || ($canRecordAttendance && ! $selectedGroup)))
+                        <button type="button" wire:click="openQuickAttendance" class="admin-icon-button admin-icon-button--accent assessment-results-card-actions__add"
+                            title="{{ __('activity_attendance.quick_entry') }}" aria-label="{{ __('activity_attendance.quick_entry') }}" data-assessment-add-result-action
+                            @disabled($selectedGroup && $activityAttendance['session']?->is_cancelled)><x-admin-action-icon name="add" /></button>
+                    @elseif ($canRecordAssessmentScores && ! $assessmentRecord->attendance_schedule)
+                        <button type="button" wire:click="openQuickResultModal" class="admin-icon-button admin-icon-button--accent assessment-results-card-actions__add" title="{{ __('workflow.assessments.results.student_entry.title') }}" aria-label="{{ __('workflow.assessments.results.student_entry.title') }}" data-assessment-add-result-action><x-admin-action-icon name="add" /></button>
+                    @endif
                 </div>
             </div>
         </div>
@@ -621,14 +864,13 @@ new class extends Component
                         class="assessment-group-selector flex w-full flex-col items-start rounded-2xl border px-4 py-3 text-start transition {{ (int) $selectedGroupId === (int) $group->id ? 'border-emerald-400/45 bg-emerald-500/15 text-white shadow-lg shadow-emerald-950/20' : 'border-white/10 bg-white/4 text-neutral-200 hover:border-white/20 hover:bg-white/7' }}"
                     >
                         <span class="font-semibold">{{ $group->name }}</span>
-                        <span class="mt-1 text-xs text-neutral-400">{{ number_format($group->assessment_results_count) }}</span>
+                        <span class="mt-1 text-xs text-neutral-400">{{ number_format($assessmentRecord->attendance_schedule ? $groupPresentCounts->get($group->id, 0) : $group->assessment_results_count) }}</span>
                     </button>
                 @endforeach
             </div>
 
         @endif
     </section>
-
     <section class="surface-table">
         <div class="admin-grid-meta admin-grid-meta--controls assessment-results-toolbar">
             <div>
@@ -643,15 +885,24 @@ new class extends Component
             <div class="admin-toolbar__controls">
                 <div class="admin-filter-field">
                     <label class="sr-only" for="assessment-result-search">{{ __('crud.common.filters.search') }}</label>
-                    <input id="assessment-result-search" wire:model.live.debounce.500ms="search" type="text" placeholder="{{ __('workflow.assessments.results.filters.search_placeholder') }}">
+                    <input id="assessment-result-search" wire:model.live.debounce.500ms="search" type="text" placeholder="{{ $assessmentRecord->attendance_schedule ? __('workflow.common.student_name_placeholder') : __('workflow.assessments.results.filters.search_placeholder') }}">
                 </div>
                 <div class="admin-filter-field">
                     <label class="sr-only" for="assessment-result-status-filter">{{ __('workflow.assessments.results.filters.status') }}</label>
                     <select id="assessment-result-status-filter" wire:model.live="resultStatusFilter">
                         <option value="all">{{ __('workflow.assessments.results.filters.all_statuses') }}</option>
-                        <option value="absent">{{ __('workflow.common.result_status.absent') }}</option>
-                        <option value="passed">{{ __('workflow.common.result_status.passed') }}</option>
-                        <option value="failed">{{ __('workflow.common.result_status.failed') }}</option>
+                        @if ($assessmentRecord->attendance_schedule)
+                            @if ($activityAttendance['session']?->is_cancelled ?? false)
+                                <option value="cancelled">{{ __('activity_attendance.cancelled') }}</option>
+                            @else
+                                <option value="present">{{ __('activity_attendance.present') }}</option>
+                                <option value="absent">{{ __('activity_attendance.absent') }}</option>
+                            @endif
+                        @else
+                            <option value="absent">{{ __('workflow.common.result_status.absent') }}</option>
+                            <option value="passed">{{ __('workflow.common.result_status.passed') }}</option>
+                            <option value="failed">{{ __('workflow.common.result_status.failed') }}</option>
+                        @endif
                     </select>
                 </div>
                 @if ($selectedGroup)
@@ -659,6 +910,10 @@ new class extends Component
                 @endif
             </div>
         </div>
+
+        @if ($activityAttendance !== [])
+            @include('livewire.assessments.attendance-results')
+        @endif
 
         @if (! $selectedGroup)
             @error('selectedGroupId')
@@ -681,13 +936,17 @@ new class extends Component
                     <tr>
                         <th data-table-number-column class="px-2 py-2 text-center font-medium">#</th>
                         <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('student')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.student') }} <span>{{ $this->sortIndicator('student') }}</span></button></th>
-                        <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('score')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.score') }} <span>{{ $this->sortIndicator('score') }}</span></button></th>
-                        <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('status')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.status') }} <span>{{ $this->sortIndicator('status') }}</span></button></th>
+                        <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('score')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __($assessmentRecord->attendance_schedule ? 'activity_attendance.attendance_rate' : 'workflow.assessments.results.table.headers.score') }} <span>{{ $this->sortIndicator('score') }}</span></button></th>
+                        <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('status')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __($assessmentRecord->attendance_schedule ? 'activity_attendance.session_status' : 'workflow.assessments.results.table.headers.status') }} <span>{{ $this->sortIndicator('status') }}</span></button></th>
                         <th class="px-3 py-2 text-left font-medium">{{ __('workflow.assessments.results.table.headers.cached_points') }}</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-white/6">
                     @forelse ($enrollments as $enrollment)
+                        @if ($activityAttendance !== [])
+                            @include('livewire.assessments.attendance-result-row')
+                            @continue
+                        @endif
                         @php($displayStatus = $this->displayStatusForEnrollment($enrollment->id))
                         @php($result = $enrollment->assessmentResults->first())
                         <tr>
@@ -698,7 +957,7 @@ new class extends Component
                             <td class="px-3 py-2"><span class="assessment-result-points-text status-text status-text--slate">{{ $assessmentPointsByEnrollment[$enrollment->id] ?? 0 }}</span></td>
                         </tr>
                     @empty
-                        <tr><td colspan="5" class="px-3 py-8 text-center text-sm text-neutral-500">{{ __('workflow.assessments.results.table.empty') }}</td></tr>
+                        <tr><td colspan="5" class="px-3 py-8 text-center text-sm text-neutral-500">{{ $activityAttendance === [] ? __('workflow.assessments.results.table.empty') : __('activity_attendance.'.($activityAttendance['eligible']->isEmpty() ? 'no_students' : 'no_matches')) }}</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -711,13 +970,17 @@ new class extends Component
                             <tr>
                                 <th data-table-number-column class="px-2 py-2 text-center font-medium">#</th>
                                 <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('student')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.student') }} <span>{{ $this->sortIndicator('student') }}</span></button></th>
-                                <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('score')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.score') }} <span>{{ $this->sortIndicator('score') }}</span></button></th>
-                                <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('status')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __('workflow.assessments.results.table.headers.status') }} <span>{{ $this->sortIndicator('status') }}</span></button></th>
+                                <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('score')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __($assessmentRecord->attendance_schedule ? 'activity_attendance.attendance_rate' : 'workflow.assessments.results.table.headers.score') }} <span>{{ $this->sortIndicator('score') }}</span></button></th>
+                                <th class="px-3 py-2 text-left font-medium"><button type="button" wire:click="sortBy('status')" class="inline-flex items-center gap-1 font-medium text-inherit">{{ __($assessmentRecord->attendance_schedule ? 'activity_attendance.session_status' : 'workflow.assessments.results.table.headers.status') }} <span>{{ $this->sortIndicator('status') }}</span></button></th>
                                 <th class="px-3 py-2 text-left font-medium">{{ __('workflow.assessments.results.table.headers.cached_points') }}</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-white/6">
                             @forelse ($columnEnrollments as $enrollment)
+                                @if ($activityAttendance !== [])
+                                    @include('livewire.assessments.attendance-result-row')
+                                    @continue
+                                @endif
                                 @php($displayStatus = $this->displayStatusForEnrollment($enrollment->id))
                                 @php($result = $enrollment->assessmentResults->first())
                                 <tr>
@@ -728,7 +991,7 @@ new class extends Component
                                     <td class="px-3 py-2"><span class="assessment-result-points-text status-text status-text--slate">{{ $assessmentPointsByEnrollment[$enrollment->id] ?? 0 }}</span></td>
                                 </tr>
                             @empty
-                                <tr><td colspan="5" class="px-3 py-8 text-center text-sm text-neutral-500">{{ __('workflow.assessments.results.table.empty') }}</td></tr>
+                                <tr><td colspan="5" class="px-3 py-8 text-center text-sm text-neutral-500">{{ $activityAttendance === [] ? __('workflow.assessments.results.table.empty') : __('activity_attendance.'.($activityAttendance['eligible']->isEmpty() ? 'no_students' : 'no_matches')) }}</td></tr>
                             @endforelse
                         </tbody>
                     </table>
@@ -738,7 +1001,9 @@ new class extends Component
         @endif
     </section>
 
-    @if($canRecordAssessmentScores)
+    @if ($assessmentRecord->attendance_schedule && $canEditActivitySheet)
+        @include('livewire.assessments.quick-attendance')
+    @elseif($canRecordAssessmentScores && ! $assessmentRecord->attendance_schedule)
         <x-admin.modal
             :show="$showQuickResultModal"
             :title="__('workflow.assessments.results.student_entry.title')"
