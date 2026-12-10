@@ -230,15 +230,8 @@ new class extends Component
         $group = Group::query()->findOrFail($groupId);
         $this->authorizeTeacherGroupAccess($group);
 
-        $this->changeSelectedGroup($groupId);
-    }
-
-    public function selectAllAttendanceGroups(): void
-    {
-        abort_unless($this->currentAssessment->attendance_schedule, 404);
-        $this->authorizePermission('assessment-results.view');
-        $this->authorizeTeacherAssessmentAccess($this->currentAssessment);
-        $this->changeSelectedGroup(null);
+        $clearGroup = $this->currentAssessment->attendance_schedule && $this->selectedGroupId === $groupId;
+        $this->changeSelectedGroup($clearGroup ? null : $groupId);
     }
 
     protected function changeSelectedGroup(?int $groupId): void
@@ -427,7 +420,17 @@ new class extends Component
         });
 
         return $selectedView + [
-            'sessionStates' => collect($dates)->mapWithKeys(fn (string $date) => [$date => null]),
+            'sessionStates' => collect($dates)->mapWithKeys(function (string $date) use ($groupViews): array {
+                $states = $groupViews->map(fn (array $group) => $group['sessionStates'][$date])->unique();
+                $state = match (true) {
+                    $states->isEmpty() => 'pending',
+                    $states->count() === 1 => $states->first(),
+                    $states->every(fn (string $state) => in_array($state, ['saved_sheet', 'cancelled'], true)) => 'complete',
+                    default => 'in_progress',
+                };
+
+                return [$date => $state];
+            }),
             'eligible' => $groupViews->flatMap(fn (array $group) => $group['eligible']->values()),
             'statuses' => $groupViews->map(fn (array $group) => $group['statuses'])->collapseWithKeys(),
             'summaries' => $groupViews->map(fn (array $group) => $group['summaries'])->collapseWithKeys(),
@@ -873,7 +876,7 @@ new class extends Component
                         {{ __('activity_attendance.session_date') }}
                         <select id="activity-attendance-date" wire:model.live="attendanceDate" data-searchable="false" class="h-11 max-w-full rounded-xl px-3 text-sm">
                             @foreach ($activityAttendance['sessionStates'] as $date => $state)
-                                <option value="{{ $date }}">{{ $date }}@if ($state) · {{ __('activity_attendance.'.$state) }}@endif</option>
+                                <option value="{{ $date }}">{{ $date }} · {{ __('activity_attendance.'.$state) }}</option>
                             @endforeach
                         </select>
                     </label>
@@ -911,14 +914,6 @@ new class extends Component
             <div class="admin-empty-state">{{ __('workflow.assessments.results.groups.empty') }}</div>
         @else
             <div class="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
-                @if ($assessmentRecord->attendance_schedule && $assessmentGroups->count() > 1)
-                    <button type="button" wire:click="selectAllAttendanceGroups"
-                        aria-pressed="{{ $selectedGroupId === null ? 'true' : 'false' }}"
-                        class="assessment-group-selector flex w-full flex-col items-start rounded-2xl border px-4 py-3 text-start transition {{ $selectedGroupId === null ? 'border-emerald-400/45 bg-emerald-500/15 text-white shadow-lg shadow-emerald-950/20' : 'border-white/10 bg-white/4 text-neutral-200 hover:border-white/20 hover:bg-white/7' }}">
-                        <span class="font-semibold">{{ __('crud.common.filters.all_groups') }}</span>
-                        <span class="mt-1 text-xs text-neutral-400">{{ number_format($groupPresentCounts->sum()) }}</span>
-                    </button>
-                @endif
                 @foreach ($assessmentGroups as $group)
                     <button
                         type="button"
@@ -938,11 +933,9 @@ new class extends Component
         <div class="admin-grid-meta admin-grid-meta--controls assessment-results-toolbar">
             <div>
                 <div class="admin-grid-meta__title">
-                    {{ __('workflow.assessments.results.table.title') }}
+                    {{ __($activityAttendance !== [] && ! $selectedGroup ? 'activity_attendance.results' : 'workflow.assessments.results.table.title') }}
                     @if ($selectedGroup)
                         <span class="text-neutral-400">| {{ $selectedGroup->name }}</span>
-                    @elseif ($activityAttendance !== [])
-                        <span class="text-neutral-400">| {{ __('crud.common.filters.all_groups') }}</span>
                     @endif
                 </div>
                 <div class="admin-grid-meta__summary">{{ __('crud.common.badges.in_view', ['count' => number_format($enrollments->count())]) }}</div>
@@ -979,7 +972,7 @@ new class extends Component
             </div>
         </div>
 
-        @if ($activityAttendance !== [] && ($selectedGroup || $canRecordAttendance))
+        @if ($activityAttendance !== [] && $selectedGroup)
             @include('livewire.assessments.attendance-results')
         @endif
 

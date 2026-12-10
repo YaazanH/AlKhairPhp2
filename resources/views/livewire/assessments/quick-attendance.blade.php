@@ -5,7 +5,7 @@
         $studentsToMark = $editableStudents->reject(fn ($enrollment) => $activityAttendance['statuses'][$enrollment->id] === 'present');
     @endphp
     <div class="space-y-3">
-        <p class="text-sm">{{ $selectedGroup?->name ?? __('crud.common.filters.all_groups') }} · <bdi dir="ltr">{{ $attendanceDate }}</bdi></p>
+        <p class="text-sm">@if ($selectedGroup) {{ $selectedGroup->name }} · @endif <bdi dir="ltr">{{ $attendanceDate }}</bdi></p>
         @if ($studentsToMark->isEmpty())
             <p role="status" class="admin-empty-state">{{ __('activity_attendance.'.($editableStudents->isEmpty() ? 'no_students' : 'all_present')) }}</p>
         @else

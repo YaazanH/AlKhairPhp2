@@ -20,11 +20,7 @@
             {{ __('activity_attendance.'.($cancelled ? 'restore_session' : 'cancel_session')) }}
         </button>
     @endif
-    @if (! $selectedGroup)
-        @if ($canRecordAttendance)
-            <p class="admin-grid-meta__summary">{{ __('activity_attendance.group_actions_hint') }}</p>
-        @endif
-    @elseif ($activityAttendance['finalized'])
+    @if ($activityAttendance['finalized'])
         <p class="status-text status-text--emerald text-sm">{{ __('activity_attendance.finalized') }}</p>
     @elseif ($canRecordAssessmentScores && $activityAttendance['unfinishedSessions'] === 0)
         <button type="button" wire:click="finalizeAttendance" wire:loading.attr="disabled"
