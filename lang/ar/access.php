@@ -393,6 +393,7 @@ return [
         'assessment-results.view' => 'عرض نتائج التقييمات',
         'assessment-results.record' => 'تسجيل نتائج التقييمات',
         'assessment-results.record-scores' => 'إضافة درجات التقييمات',
+        'assessment-results.cancel-attendance-session' => 'إلغاء جلسات حضور النشاط أو استعادتها',
         'assessment-score-bands.view' => 'عرض شرائح درجات التقييم',
         'assessment-score-bands.manage' => 'إدارة شرائح درجات التقييم',
         'reports.view' => 'عرض التقارير',

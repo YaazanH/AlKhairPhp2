@@ -365,6 +365,7 @@ return [
         'assessment-results.view' => 'View assessment results',
         'assessment-results.record' => 'Record assessment results',
         'assessment-results.record-scores' => 'Add assessment scores',
+        'assessment-results.cancel-attendance-session' => 'Cancel or restore activity attendance sessions',
         'assessment-score-bands.view' => 'View assessment score bands',
         'assessment-score-bands.manage' => 'Manage assessment score bands',
         'reports.view' => 'View reports',

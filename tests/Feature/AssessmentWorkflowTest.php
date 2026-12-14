@@ -864,20 +864,51 @@ class AssessmentWorkflowTest extends TestCase
         $enrollment->group->teacher->update(['user_id' => $teacherUser->id]);
         $this->actingAs($teacherUser);
         Volt::test('assessments.index')->assertSee($activity->title);
+        $groupDetail = $activity->groupDetails()->where('group_id', $enrollment->group_id)->firstOrFail();
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->set('attendanceDate', '2026-12-04')
+            ->assertSee('data-assessment-status="upcoming"', false)
+            ->assertDontSee('data-assessment-status="absent"', false)
+            ->call('markQuickAttendance', $enrollment->id)
+            ->assertHasErrors(['attendanceDate']);
+        $this->assertSame(0, $groupDetail->attendanceSessions()->count());
+
+        $this->travelTo(now()->setDate(2026, 12, 4));
         Volt::test('assessments.results', ['assessment' => $activity])
             ->assertSet('selectedGroupId', $enrollment->group_id)
             ->assertDontSee($otherGroup->name)
             ->set('attendanceDate', '2026-12-04')
+            ->assertSee('data-assessment-status="absent"', false)
+            ->assertDontSee('saveAttendanceSheet', false)
             ->call('openQuickAttendance')
             ->assertSet('showQuickResultModal', true)
             ->call('markQuickAttendance', $enrollment->id)
             ->assertSet('showQuickResultModal', true)
             ->assertHasNoErrors()
+            ->assertSee('data-assessment-status="present"', false)
+            ->assertSee('data-assessment-status="absent"', false)
             ->call('finalizeAttendance')
             ->assertForbidden();
-        $sheet = $activity->groupDetails()->where('group_id', $enrollment->group_id)->firstOrFail()
-            ->attendanceSessions()->where('session_date', '2026-12-04')->firstOrFail();
-        $this->assertSame('absent', $sheet->marks[$laterEnrollment->id]);
+        $sheet = $groupDetail->attendanceSessions()->where('session_date', '2026-12-04')->firstOrFail();
+        $this->assertSame([$enrollment->id => 'present'], $sheet->marks);
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->set('attendanceDate', '2026-12-04')
+            ->assertDontSee('wire:click="toggleAttendanceCancellation"', false)
+            ->call('toggleAttendanceCancellation')
+            ->assertForbidden();
+        $this->assertFalse($sheet->fresh()->is_cancelled);
+
+        $teacherUser->givePermissionTo('assessment-results.cancel-attendance-session');
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->set('attendanceDate', '2026-12-04')
+            ->assertSee(__('activity_attendance.cancel_session'))
+            ->call('toggleAttendanceCancellation')
+            ->assertHasNoErrors()
+            ->assertSee(__('activity_attendance.restore_session'))
+            ->call('toggleAttendanceCancellation')
+            ->assertHasNoErrors();
+        $this->assertFalse($sheet->fresh()->is_cancelled);
+        $this->assertSame($sheet->marks, $sheet->fresh()->marks);
         Volt::test('assessments.results', ['assessment' => $activity])
             ->call('selectGroup', $otherGroup->id)
             ->assertForbidden();
@@ -891,18 +922,19 @@ class AssessmentWorkflowTest extends TestCase
             ->assertSee($otherGroup->name)
             ->assertSet('selectedGroupId', null)
             ->assertDontSee('selectAllAttendanceGroups', false)
-            ->assertSee('2026-12-04 · '.__('activity_attendance.in_progress'))
+            ->assertSee('2026-12-04 · '.__('activity_attendance.open'))
             ->assertSee('2026-12-07 · '.__('activity_attendance.upcoming'))
             ->assertSee($enrollment->student->full_name)
             ->assertSee($otherStudent->full_name)
+            ->set('attendanceDate', '2026-12-02')
             ->call('openQuickAttendance')
             ->call('markQuickAttendance', $otherEnrollment->id)
             ->assertHasNoErrors()
             ->assertSet('selectedGroupId', null)
-            ->assertSee('2026-12-02 · '.__('activity_attendance.in_progress'))
+            ->assertSee('2026-12-02 · '.__('activity_attendance.open'))
             ->call('closeQuickResultModal')
             ->call('selectGroup', $enrollment->group_id)
-            ->assertSee('2026-12-02 · '.__('activity_attendance.pending'))
+            ->assertSee('2026-12-02 · '.__('activity_attendance.open'))
             ->assertDontSee($otherStudent->full_name)
             ->call('selectGroup', $enrollment->group_id)
             ->assertSet('selectedGroupId', null)
@@ -917,22 +949,21 @@ class AssessmentWorkflowTest extends TestCase
             ->attendanceSessions()->where('session_date', '2026-12-02')->firstOrFail();
         $this->assertSame([$otherEnrollment->id => 'present'], $otherSheet->marks);
 
-        $sessions = [
-            '2026-11-30' => 'present',
-            '2026-12-02' => 'present',
-            '2026-12-04' => 'present',
-            '2026-12-07' => 'absent',
-        ];
-        foreach ($sessions as $date => $mark) {
-            $marks = [$enrollment->id => $mark];
-            if ($date >= '2026-12-04') {
-                $marks[$laterEnrollment->id] = 'present';
-            }
+        foreach (['2026-11-30', '2026-12-02'] as $date) {
             $results->set('attendanceDate', $date)
-                ->set('attendanceMarks', $marks)
-                ->call('saveAttendanceSheet')
+                ->call('markQuickAttendance', $enrollment->id)
                 ->assertHasNoErrors();
         }
+        $results->set('attendanceDate', '2026-12-04')
+            ->call('markQuickAttendance', $laterEnrollment->id)
+            ->assertHasNoErrors();
+
+        $this->travelTo(now()->setDate(2026, 12, 7));
+        $results->set('attendanceDate', '2026-12-07')
+            ->assertSee('2026-12-07 · '.__('activity_attendance.open'))
+            ->assertSee('data-assessment-status="absent"', false)
+            ->assertDontSee('saveAttendanceSheet', false);
+        $this->assertFalse($groupDetail->attendanceSessions()->where('session_date', '2026-12-07')->exists());
 
         $results->set('attendanceDate', '2026-12-09')
             ->call('toggleAttendanceCancellation')
@@ -946,19 +977,20 @@ class AssessmentWorkflowTest extends TestCase
 
         $result = $activity->results()->where('enrollment_id', $enrollment->id)->firstOrFail();
         $this->assertSame('75.00', $result->score);
-        $this->assertSame('100.00', $activity->results()->where('enrollment_id', $laterEnrollment->id)->value('score'));
+        $this->assertSame('50.00', $activity->results()->where('enrollment_id', $laterEnrollment->id)->value('score'));
+        $this->assertFalse($groupDetail->attendanceSessions()->where('session_date', '2026-12-07')->exists());
         $this->assertSame(8, (int) PointTransaction::query()->where('source_type', 'assessment_result')
             ->where('source_id', $result->id)->effectiveActive()->sum('points'));
 
         $results->set('attendanceDate', '2026-12-07')
-            ->set('attendanceMarks.'.$enrollment->id, 'present')
-            ->call('saveAttendanceSheet')
+            ->call('markQuickAttendance', $enrollment->id)
             ->assertHasNoErrors()
             ->call('finalizeAttendance')
             ->assertHasNoErrors();
         $this->assertSame('100.00', $result->fresh()->score);
         $this->assertSame(10, (int) PointTransaction::query()->where('source_type', 'assessment_result')
             ->where('source_id', $result->id)->effectiveActive()->sum('points'));
+        $this->travelTo(now()->setDate(2026, 12, 9));
         $results->set('attendanceDate', '2026-12-09')
             ->call('toggleAttendanceCancellation')
             ->assertHasNoErrors();

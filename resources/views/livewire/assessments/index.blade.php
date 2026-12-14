@@ -474,7 +474,7 @@ new class extends Component
             if ($assessment->results()->exists()) {
                 throw ValidationException::withMessages(['delete' => __('workflow.assessments.index.errors.delete_results')]);
             }
-            if ($assessment->groupDetails()->whereHas('attendanceSessions')->exists()) {
+            if ($this->hasActivityAttendanceHistory($assessment)) {
                 throw ValidationException::withMessages(['delete' => __('activity_attendance.schedule_locked')]);
             }
             $assessment->groupDetails()->delete();
@@ -590,8 +590,15 @@ new class extends Component
     protected function hasAttendanceHistory(Assessment $assessment): bool
     {
         return $assessment->results()->exists()
-            || $assessment->groupDetails()->whereHas('attendanceSessions')->exists()
+            || $this->hasActivityAttendanceHistory($assessment)
             || $assessment->progressionLevels()->exists();
+    }
+
+    protected function hasActivityAttendanceHistory(Assessment $assessment): bool
+    {
+        return $assessment->groupDetails()
+            ->where(fn ($query) => $query->whereNotNull('attendance_finalized_at')->orWhereHas('attendanceSessions'))
+            ->exists();
     }
 }; ?>
 

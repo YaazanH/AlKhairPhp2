@@ -40,8 +40,6 @@ new class extends Component
 
     public string $attendanceDate = '';
 
-    public array $attendanceMarks = [];
-
     #[Locked]
     public string $attendanceRevision = '';
 
@@ -171,8 +169,10 @@ new class extends Component
         $activityAttendance = $this->attendanceView($assessmentGroups->pluck('id')->all(), $selectedGroup);
         $canRecordAttendance = ! $this->archiveReadOnly && $this->canPermission('assessment-results.record');
         $canRecordScores = $canRecordAttendance && $this->canPermission('assessment-results.record-scores');
+        $canEditActivitySheet = $selectedGroup && $activityAttendance !== []
+            && ($activityAttendance['finalized'] ? $canRecordScores : $canRecordAttendance);
         $editableAttendanceGroupIds = $canRecordAttendance && $activityAttendance !== []
-            ? $activityAttendance['groupViews']->reject(fn (array $group) => $group['session']?->is_cancelled
+            ? $activityAttendance['groupViews']->reject(fn (array $group) => in_array($group['sessionStates'][$this->attendanceDate], ['upcoming', 'cancelled'], true)
                 || ($group['finalized'] && ! $canRecordScores))->keys()
             : collect();
         if ($activityAttendance !== []) {
@@ -212,7 +212,8 @@ new class extends Component
             'totalPassedStudents' => $assessmentGroups->sum('assessment_passed_count'),
             'canRecordAssessmentScores' => $canRecordScores,
             'canRecordAttendance' => $canRecordAttendance,
-            'canEditActivitySheet' => $selectedGroup && $activityAttendance !== [] && ($activityAttendance['finalized'] ? $canRecordScores : $canRecordAttendance),
+            'canEditActivitySheet' => $canEditActivitySheet,
+            'canCancelActivitySession' => $canEditActivitySheet && $this->canPermission('assessment-results.cancel-attendance-session'),
             'editableAttendanceGroupIds' => $editableAttendanceGroupIds,
             'attendanceGroupNames' => $assessmentGroups->pluck('name', 'id'),
             'activityAttendance' => $activityAttendance,
@@ -288,28 +289,17 @@ new class extends Component
             if ($session?->is_cancelled) {
                 throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.cancelled')]);
             }
+            if ($service->sessionStatus($this->attendanceDate, $session, today()->toDateString()) === 'upcoming') {
+                throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.attendance_not_open')]);
+            }
+
             $marks = $session?->marks ?? [];
             $marks[$enrollmentId] = $mark;
-            $service->saveSheet($group, $this->attendanceDate, $marks, null, $teacherId);
+            $service->saveSheet($group, $this->attendanceDate, $marks, false, $teacherId);
         }, enrollmentGroupId: $groupId);
 
         $this->loadAttendanceSheet();
         session()->flash('status', __('activity_attendance.saved'));
-    }
-
-    public function saveAttendanceSheet(): void
-    {
-        $marks = $this->validate([
-            'attendanceMarks' => ['array'],
-            'attendanceMarks.*' => ['nullable', 'in:present,absent'],
-        ])['attendanceMarks'];
-        $this->updateAttendanceSheet($marks);
-    }
-
-    public function toggleAttendanceCancellation(): void
-    {
-        $this->updateAttendanceSheet([], true);
-        $this->resultStatusFilter = 'all';
     }
 
     public function finalizeAttendance(): void
@@ -321,9 +311,10 @@ new class extends Component
         session()->flash('status', __('activity_attendance.finalized'));
     }
 
-    protected function updateAttendanceSheet(array $marks, bool $toggleCancellation = false): void
+    public function toggleAttendanceCancellation(): void
     {
-        $this->withAttendanceGroup(function (AssessmentGroup $group, AssessmentAttendanceService $service, ?int $teacherId) use ($marks, $toggleCancellation): void {
+        $this->authorizePermission('assessment-results.cancel-attendance-session');
+        $this->withAttendanceGroup(function (AssessmentGroup $group, AssessmentAttendanceService $service, ?int $teacherId): void {
             abort_unless(in_array($this->attendanceDate, $service->dates($group->assessment->attendance_schedule), true), 404);
             $session = $group->attendanceSessions()->where('session_date', $this->attendanceDate)->first();
             if ($this->attendanceRevision !== $this->attendanceRevisionFor($session)) {
@@ -332,11 +323,11 @@ new class extends Component
                 throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.stale')]);
             }
 
-            $cancelled = $toggleCancellation ? ! $session?->is_cancelled : null;
-            $service->saveSheet($group, $this->attendanceDate, $marks, $cancelled, $teacherId);
+            $service->saveSheet($group, $this->attendanceDate, $session?->marks ?? [], ! $session?->is_cancelled, $teacherId);
         });
 
         $this->loadAttendanceSheet();
+        $this->resultStatusFilter = 'all';
         session()->flash('status', __('activity_attendance.saved'));
     }
 
@@ -375,7 +366,6 @@ new class extends Component
         }
 
         if (! $this->selectedGroupId) {
-            $this->attendanceMarks = [];
             $this->attendanceRevision = '';
 
             return;
@@ -384,7 +374,6 @@ new class extends Component
         $group = $this->currentAssessment->groupDetails()->with('group')->where('group_id', $this->selectedGroupId)->firstOrFail();
         $this->authorizeTeacherGroupAccess($group->group);
         $session = $group->attendanceSessions()->where('session_date', $this->attendanceDate)->first();
-        $this->attendanceMarks = $session?->marks ?? [];
         $this->attendanceRevision = $this->attendanceRevisionFor($session);
     }
 
@@ -426,6 +415,7 @@ new class extends Component
                     $states->isEmpty() => 'pending',
                     $states->count() === 1 => $states->first(),
                     $states->every(fn (string $state) => in_array($state, ['saved_sheet', 'cancelled'], true)) => 'complete',
+                    ! $states->contains('upcoming') => 'open',
                     default => 'in_progress',
                 };
 
@@ -443,31 +433,22 @@ new class extends Component
     {
         $sessions = $group->attendanceSessions->keyBy('session_date');
         $today = today()->toDateString();
-        $sessionStates = collect($dates)->mapWithKeys(function (string $date) use ($sessions, $enrollments, $service, $today): array {
-            $session = $sessions->get($date);
-            $marks = $session?->marks ?? [];
-            $state = match (true) {
-                (bool) $session?->is_cancelled => 'cancelled',
-                $session === null && $date > $today => 'upcoming',
-                $session === null => 'pending',
-                $enrollments->contains(fn (Enrollment $enrollment) => ! isset($marks[$enrollment->id]) && $service->eligibleOn($enrollment, $date)) => 'in_progress',
-                default => 'saved_sheet',
-            };
-
-            return [$date => $state];
-        });
+        $sessionStates = collect($dates)->mapWithKeys(fn (string $date) => [
+            $date => $service->sessionStatus($date, $sessions->get($date), $today),
+        ]);
 
         $session = $sessions->get($this->attendanceDate);
         $marks = $session?->marks ?? [];
+        $state = $sessionStates[$this->attendanceDate];
         $eligible = $enrollments->filter(fn (Enrollment $enrollment) => $service->eligibleOn($enrollment, $this->attendanceDate));
 
         return [
             'sessionStates' => $sessionStates,
-            'unfinishedSessions' => $sessionStates->reject(fn (string $state) => in_array($state, ['cancelled', 'saved_sheet'], true))->count(),
+            'unfinishedSessions' => $sessionStates->filter(fn (string $state) => $state === 'upcoming')->count(),
             'session' => $session,
             'eligible' => $eligible,
             'statuses' => $eligible->mapWithKeys(fn (Enrollment $enrollment) => [
-                $enrollment->id => $session?->is_cancelled ? 'cancelled' : ($marks[$enrollment->id] ?? 'absent'),
+                $enrollment->id => in_array($state, ['cancelled', 'upcoming'], true) ? $state : ($marks[$enrollment->id] ?? 'absent'),
             ]),
             'summaries' => $service->summaries($enrollments, $dates, $sessions),
             'finalized' => $group->attendance_finalized_at !== null,
@@ -955,6 +936,9 @@ new class extends Component
                             @else
                                 <option value="present">{{ __('activity_attendance.present') }}</option>
                                 <option value="absent">{{ __('activity_attendance.absent') }}</option>
+                                @if ($activityAttendance !== [] && $activityAttendance['statuses']->contains('upcoming'))
+                                    <option value="upcoming">{{ __('activity_attendance.upcoming') }}</option>
+                                @endif
                                 @unless ($selectedGroup)
                                     <option value="cancelled">{{ __('activity_attendance.cancelled') }}</option>
                                 @endunless

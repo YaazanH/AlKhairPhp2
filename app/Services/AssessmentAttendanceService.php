@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Assessment;
+use App\Models\AssessmentAttendanceSession;
 use App\Models\AssessmentGroup;
 use App\Models\Enrollment;
 use Illuminate\Support\Carbon;
@@ -56,51 +57,45 @@ class AssessmentAttendanceService
         $marksByDate = [];
         foreach ($dates as $date) {
             $session = $sessions->get($date);
-            if (($session || $date <= $today) && ! $session?->is_cancelled) {
+            if (in_array($this->sessionStatus($date, $session, $today), ['open', 'saved_sheet'], true)) {
                 $marksByDate[$date] = $session?->marks ?? [];
             }
         }
 
         return $enrollments->mapWithKeys(function (Enrollment $enrollment) use ($marksByDate): array {
-            $present = $marked = $pending = 0;
+            $present = $held = 0;
             foreach ($marksByDate as $date => $marks) {
                 if (! $this->eligibleOn($enrollment, $date)) {
                     continue;
                 }
 
-                $mark = $marks[$enrollment->id] ?? null;
-                if ($mark === null) {
-                    $pending++;
-                } else {
-                    $marked++;
-                    $present += (int) ($mark === 'present');
-                }
+                $held++;
+                $present += (int) (($marks[$enrollment->id] ?? null) === 'present');
             }
 
             return [$enrollment->id => [
-                'present' => $present,
-                'marked' => $marked,
-                'pending' => $pending,
-                'score' => $marked ? round(100 * $present / $marked, 2) : null,
+                'score' => $held ? round(100 * $present / $held, 2) : null,
             ]];
         })->all();
     }
 
-    public function saveSheet(AssessmentGroup $group, string $date, array $marks, ?bool $cancelled, ?int $teacherId): void
+    public function sessionStatus(string $date, ?AssessmentAttendanceSession $session, string $today): string
     {
-        $session = $group->attendanceSessions()->firstOrNew(['session_date' => $date]);
-        if ($cancelled === null || ($cancelled === false && $group->attendance_finalized_at)) {
-            $marks = $cancelled === false ? ($session->marks ?? []) : $marks;
-            $eligible = $this->enrollments($group)->filter(fn (Enrollment $enrollment) => $this->eligibleOn($enrollment, $date));
-            $session->marks = $eligible->mapWithKeys(fn (Enrollment $enrollment) => [
-                $enrollment->id => ($marks[$enrollment->id] ?? null) === 'present' ? 'present' : 'absent',
-            ])->all();
-            $session->is_cancelled = false;
-        } else {
-            $session->is_cancelled = $cancelled;
-            $session->marks ??= [];
-        }
-        $session->save();
+        return match (true) {
+            (bool) $session?->is_cancelled => 'cancelled',
+            // Earlier versions allowed saving attendance ahead of the scheduled date.
+            ! empty($session?->marks) => 'saved_sheet',
+            $date > $today => 'upcoming',
+            default => 'open',
+        };
+    }
+
+    public function saveSheet(AssessmentGroup $group, string $date, array $marks, bool $cancelled, ?int $teacherId): void
+    {
+        $group->attendanceSessions()->updateOrCreate(['session_date' => $date], [
+            'marks' => $marks,
+            'is_cancelled' => $cancelled,
+        ]);
 
         if ($group->attendance_finalized_at) {
             $this->finalize($group, $teacherId);
@@ -112,14 +107,13 @@ class AssessmentAttendanceService
         $assessment = $group->assessment;
         $dates = $this->dates($assessment->attendance_schedule);
         $sessions = $group->attendanceSessions()->get()->keyBy('session_date');
-        $enrollments = $this->enrollments($group);
-        $summaries = $this->summaries($enrollments, $dates, $sessions);
-        $unresolved = collect($dates)->contains(fn (string $date) => ! $sessions->has($date));
-
-        if ($unresolved || collect($summaries)->contains(fn (array $summary) => $summary['pending'] > 0)) {
+        $today = today()->toDateString();
+        if (collect($dates)->contains(fn (string $date) => $this->sessionStatus($date, $sessions->get($date), $today) === 'upcoming')) {
             throw ValidationException::withMessages(['attendanceDate' => __('activity_attendance.incomplete')]);
         }
 
+        $enrollments = $this->enrollments($group);
+        $summaries = $this->summaries($enrollments, $dates, $sessions);
         foreach ($enrollments as $enrollment) {
             $this->syncResult($assessment, $enrollment, $summaries[$enrollment->id]['score'], $teacherId);
         }

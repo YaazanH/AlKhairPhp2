@@ -1,5 +1,5 @@
 <div class="flex flex-wrap items-end gap-3 border-b border-current/10 px-5 py-3">
-    @if ($canEditActivitySheet)
+    @if ($canCancelActivitySession)
         @php
             $cancelled = $activityAttendance['session']?->is_cancelled ?? false;
             $sessionConfirmation = match (true) {
@@ -9,11 +9,6 @@
                 default => 'confirm_restore',
             };
         @endphp
-        @if (in_array($activityAttendance['sessionStates'][$attendanceDate] ?? null, ['pending', 'in_progress', 'upcoming'], true))
-            <button type="button" wire:click="saveAttendanceSheet" wire:loading.attr="disabled"
-                wire:confirm="{{ __('activity_attendance.confirm_absences') }}"
-                class="pill-link pill-link--compact min-h-11">{{ __('activity_attendance.record_absences') }}</button>
-        @endif
         <button type="button" wire:click="toggleAttendanceCancellation" wire:loading.attr="disabled"
             wire:confirm="{{ __('activity_attendance.'.$sessionConfirmation) }}"
             class="pill-link pill-link--compact min-h-11">
