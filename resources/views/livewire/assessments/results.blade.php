@@ -861,8 +861,14 @@ new class extends Component
                 @if($archiveCourse)<p class="mt-3 text-base text-neutral-300" style="display: block;" data-archive-course-subtitle>{{ __('course_archive_overview.archive_name', ['course' => $archiveCourse->name]) }}</p>@endif
                 @if ($activityAttendance !== [])
                     <label class="mt-4 grid w-fit max-w-full gap-1 text-sm font-medium">
-                        {{ __('activity_attendance.session_date') }}
-                        <select id="activity-attendance-date" wire:model.live="attendanceDate" data-searchable="false" class="h-11 max-w-full rounded-xl px-3 text-sm">
+                        <span class="flex items-center gap-2">
+                            {{ __('activity_attendance.session_date') }}
+                            <span wire:loading.inline-flex wire:target="attendanceDate" role="status" class="items-center gap-2 text-xs">
+                                <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
+                                {{ __('activity_attendance.loading') }}
+                            </span>
+                        </span>
+                        <select id="activity-attendance-date" wire:model.live="attendanceDate" wire:loading.attr="disabled" wire:target="attendanceDate" data-searchable="false" class="h-11 max-w-full rounded-xl px-3 text-sm">
                             @foreach ($activityAttendance['sessionStates'] as $date => $state)
                                 <option value="{{ $date }}">{{ $date }} · {{ __('activity_attendance.'.$state) }}</option>
                             @endforeach

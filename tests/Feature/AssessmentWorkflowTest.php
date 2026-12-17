@@ -866,6 +866,9 @@ class AssessmentWorkflowTest extends TestCase
         Volt::test('assessments.index')->assertSee($activity->title);
         $groupDetail = $activity->groupDetails()->where('group_id', $enrollment->group_id)->firstOrFail();
         Volt::test('assessments.results', ['assessment' => $activity])
+            ->assertSee('wire:loading.inline-flex wire:target="attendanceDate"', false)
+            ->assertSee(__('activity_attendance.loading'))
+            ->assertSee('wire:loading.attr="disabled" wire:target="attendanceDate"', false)
             ->set('attendanceDate', '2026-12-04')
             ->assertSee('data-assessment-status="upcoming"', false)
             ->assertDontSee('data-assessment-status="absent"', false)

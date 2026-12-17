@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'loading' => 'Loading attendance…',
     'schedule' => 'Activity schedule',
     'starts_on' => 'Start date',
     'ends_on' => 'End date',
