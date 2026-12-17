@@ -1044,6 +1044,36 @@ class AssessmentWorkflowTest extends TestCase
         $this->assertSame(2, $activity->groups()->count());
     }
 
+    public function test_attendance_pdf_handles_large_branded_reports_across_years(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 17));
+        [$assessment, $enrollment] = $this->assessmentContext();
+        $assessment->update([
+            'attendance_schedule' => ['frequency' => 'daily', 'starts_on' => '2026-12-04', 'ends_on' => '2027-01-13'],
+            'assessment_type_id' => AssessmentType::where('code', 'activity-attendance')->firstOrFail()->id,
+        ]);
+        $assessment->groupDetails()->create(['group_id' => $enrollment->group_id]);
+        for ($i = 1; $i < 4; $i++) {
+            $group = $enrollment->group->replicate();
+            $group->name = 'Activity group '.$i;
+            $group->save();
+            $assessment->groupDetails()->create(['group_id' => $group->id]);
+        }
+
+        // Repeating this image in four group headers used to exceed mPDF's 1 MB HTML limit.
+        $logo = file_get_contents(public_path('images/course-calendar-background.png'));
+        $this->mock(\App\Services\PdfBrandingService::class)->shouldReceive('logoSource')
+            ->andReturn('data:image/png;base64,'.base64_encode($logo));
+
+        $response = $this->get(route('assessments.results.pdf', [
+            'assessment' => $assessment, 'date_from' => '2026-12-04', 'date_to' => '2027-01-13',
+        ], absolute: false))->assertOk()->assertHeader('content-type', 'application/pdf');
+
+        $inspector = new Mpdf(['tempDir' => storage_path('app/mpdf')]);
+        $this->assertSame(4, $inspector->setSourceFile(StreamReader::createByString($response->getContent())));
+        $this->assertStringContainsString('/Subtype /Image', $response->getContent());
+    }
+
     private function assessmentContext(bool $authenticate = true): array
     {
         $this->seed();

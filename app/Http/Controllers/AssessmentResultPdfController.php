@@ -15,6 +15,7 @@ use App\Support\PdfOptions;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
+use Mpdf\HTMLParserMode;
 use Mpdf\Mpdf;
 use Mpdf\Output\Destination;
 
@@ -145,7 +146,14 @@ class AssessmentResultPdfController extends Controller
         }
 
         ArchivePdfWatermark::apply($mpdf, $archiveCourse);
-        $mpdf->WriteHTML(view('exports.assessment-results-pdf', [
+        // Keep the binary logo out of the HTML repeated for every group.
+        $logo = $archiveCourse ? null : app(PdfBrandingService::class)->logoSource();
+        if ($logo && str_contains($logo, ';base64,')) {
+            $mpdf->imageVars['assessmentLogo'] = base64_decode(explode(';base64,', $logo, 2)[1]);
+            $logo = 'var:assessmentLogo';
+        }
+
+        $html = view('exports.assessment-results-pdf', [
             'attendanceRange' => $range,
             'assessment' => $assessment,
             'assessmentMetaLabels' => $assessmentMetaLabels,
@@ -153,8 +161,9 @@ class AssessmentResultPdfController extends Controller
             'archiveCourse' => $archiveCourse,
             'groups' => $groups,
             'isSingleGroupPdf' => $selectedGroupId !== 0,
-            'logo' => app(PdfBrandingService::class)->logoSource(),
-        ])->render());
+            'logo' => $logo,
+        ])->render();
+        $this->writeReport($mpdf, $html);
 
         return response($mpdf->Output('', Destination::STRING_RETURN), 200, [
             'Content-Disposition' => ExportFilename::inlinePdf([
@@ -165,6 +174,27 @@ class AssessmentResultPdfController extends Controller
             ], 'assessment-results-'.$assessment->id.'.pdf'),
             'Content-Type' => 'application/pdf',
         ]);
+    }
+
+    private function writeReport(Mpdf $pdf, string $html): void
+    {
+        // Preserve the template's page breaks and keep large tables open between row batches.
+        $limit = min(500000, (int) ini_get('pcre.backtrack_limit'));
+        foreach (explode('<pagebreak />', $html) as $index => $section) {
+            $section = ($index ? '<pagebreak />' : '').$section;
+            $first = true;
+            while ($limit > 0 && strlen($section) > $limit) {
+                $rowEnd = strrpos(substr($section, 0, $limit), '</tr>');
+                if ($rowEnd === false) {
+                    break;
+                }
+                $offset = $rowEnd + strlen('</tr>');
+                $pdf->WriteHTML(substr($section, 0, $offset), HTMLParserMode::DEFAULT_MODE, $first, false);
+                $section = substr($section, $offset);
+                $first = false;
+            }
+            $pdf->WriteHTML($section, HTMLParserMode::DEFAULT_MODE, $first, true);
+        }
     }
 
     private function loadAttendance(Assessment $assessment, Collection $groups, array $range, bool $sortByRate): void
