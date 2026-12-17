@@ -1,6 +1,15 @@
 <?php
 
 return [
+    'teacher_exports' => [
+        'title' => 'Teacher reports',
+        'all' => 'All teachers',
+        'attendance' => 'Attendance and absence dates (Excel)',
+        'pages' => 'New pages by student (Excel)',
+        'hint' => 'Course and date filters apply to both reports. The group filter applies only to new pages. Attendance includes marked days only.',
+        'attendance_headers' => ['Teacher', 'Course', 'Days present', 'Present dates and status', 'Days absent', 'Absent dates and status', 'Attendance %'],
+        'page_headers' => ['Teacher', 'Teacher total pages for period', 'Course', 'Group', 'Student', 'Date', 'Page numbers', 'Session pages'],
+    ],
     'scope_pills' => [
         'academic_filtered' => 'Academic year filtered',
         'all_academic_years' => 'All academic years',

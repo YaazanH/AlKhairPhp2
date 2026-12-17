@@ -289,6 +289,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('settings/barcode-actions/print/preview', [BarcodeActionPrintController::class, 'preview'])->middleware('permission:barcode-actions.view')->name('barcode-actions.print.preview');
     Route::redirect('barcode-actions', '/settings/barcode-actions')->middleware('permission:barcode-actions.view')->name('legacy.barcode-actions.index');
     Volt::route('scanner-imports', 'barcode-actions.import')->middleware('permission:barcode-scans.import')->name('barcode-actions.import');
+    Route::get('reports/export/teacher-attendance', [ReportExportController::class, 'teacherAttendance'])->middleware(['permission:reports.view', 'permission:attendance.teacher.view'])->name('reports.exports.teacher-attendance');
+    Route::get('reports/export/teacher-memorization', [ReportExportController::class, 'teacherMemorization'])->middleware(['permission:reports.view', 'permission:memorization.view'])->name('reports.exports.teacher-memorization');
     Route::get('reports/export/attendance', [ReportExportController::class, 'attendance'])->middleware('permission:reports.view')->name('reports.exports.attendance');
     Route::get('reports/export/memorization', [ReportExportController::class, 'memorization'])->middleware('permission:reports.view')->name('reports.exports.memorization');
     Route::get('reports/export/points', [ReportExportController::class, 'points'])->middleware('permission:reports.view')->name('reports.exports.points');

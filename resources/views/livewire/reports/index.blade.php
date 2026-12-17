@@ -5,6 +5,7 @@ use App\Livewire\Concerns\AuthorizesTeacherAssignments;
 use App\Models\AssessmentType;
 use App\Models\Course;
 use App\Models\Group;
+use App\Models\Teacher;
 use App\Services\ReportingService;
 use App\Services\ReportDashboardService;
 use App\Services\Landlord\CurrentModuleAccess;
@@ -14,6 +15,8 @@ new class extends Component
 {
     use AuthorizesPermissions;
     use AuthorizesTeacherAssignments;
+
+    public mixed $teacher_id = null;
 
     public mixed $course_id = null;
 
@@ -56,6 +59,7 @@ new class extends Component
     public function clearFilters(): void
     {
         $this->course_id = $this->classesEnabled ? Course::query()->where('is_default', true)->where('is_active', true)->value('id') : null;
+        $this->teacher_id = null;
         $this->assessment_type_id = null;
         $this->group_id = null;
         $this->date_from = '';
@@ -65,6 +69,10 @@ new class extends Component
     public function with(): array
     {
         $this->normalizeFilters();
+
+        $modules = app(CurrentModuleAccess::class);
+        $attendance = $modules->enabled('teacher_attendance') && auth()->user()->can('attendance.teacher.view');
+        $pages = $modules->enabled('memorization') && auth()->user()->can('memorization.view');
 
         return [
             'courses' => $this->classesEnabled ? Course::query()->visibleInReportFilters()->orderByDesc('is_active')->orderByDesc('is_default')->orderByDesc('starts_on')->orderBy('name')->get(['id', 'name']) : collect(),
@@ -77,6 +85,10 @@ new class extends Component
                     ->orderByDesc('is_active')
                     ->orderBy('name')
             )->get() : collect(),
+            'canExportTeacherAttendance' => $attendance,
+            'canExportTeacherPages' => $pages,
+            'teachers' => $attendance || $pages ? $this->scopeTeachersQuery(Teacher::query())
+                ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name']) : collect(),
             'report' => app(ReportingService::class)->overview($this->filters()),
             'sharedReports' => app(ReportDashboardService::class)->reportsFor(auth()->user()),
         ];
@@ -98,6 +110,7 @@ new class extends Component
 
     protected function normalizeFilters(): void
     {
+        $this->teacher_id = $this->normalizeSelectValue($this->teacher_id);
         $this->course_id = $this->normalizeSelectValue($this->course_id);
         $this->assessment_type_id = $this->normalizeSelectValue($this->assessment_type_id);
         $this->group_id = $this->normalizeSelectValue($this->group_id);
@@ -342,6 +355,30 @@ new class extends Component
             </span>
         </a>
     </div>
+
+    @if($canExportTeacherAttendance || $canExportTeacherPages)
+        @php($teacherFilters = ['teacher_id' => $teacher_id, 'course_id' => $course_id, 'date_from' => $date_from, 'date_to' => $date_to])
+        <section class="surface-panel report-panel report-panel--exports min-w-0 p-6" data-teacher-exports>
+            <h2 class="font-display text-2xl text-white">{{ __('reports.teacher_exports.title') }}</h2>
+            <p class="mt-2 text-sm text-neutral-300">{{ __('reports.teacher_exports.hint') }}</p>
+            <div class="admin-filter-field mt-4 max-w-sm">
+                <select wire:model.live="teacher_id" aria-label="{{ __('reports.teacher_exports.all') }}">
+                    <option value="">{{ __('reports.teacher_exports.all') }}</option>
+                    @foreach($teachers as $teacher)
+                        <option value="{{ $teacher->id }}">{{ $teacher->first_name }} {{ $teacher->last_name }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                @if($canExportTeacherAttendance)
+                    <a class="pill-link report-export-link" href="{{ route('reports.exports.teacher-attendance', $teacherFilters) }}">{{ __('reports.teacher_exports.attendance') }}</a>
+                @endif
+                @if($canExportTeacherPages)
+                    <a class="pill-link report-export-link" href="{{ route('reports.exports.teacher-memorization', $teacherFilters + ['group_id' => $group_id]) }}">{{ __('reports.teacher_exports.pages') }}</a>
+                @endif
+            </div>
+        </section>
+    @endif
 
     <section class="surface-panel report-panel report-panel--exports min-w-0 p-6">
         <h2 class="font-display text-2xl text-white">{{ __('reports.exports.title') }}</h2>

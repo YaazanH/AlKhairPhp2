@@ -74,6 +74,8 @@ class AssessmentAttendanceService
             }
 
             return [$enrollment->id => [
+                'present' => $present,
+                'absent' => $held - $present,
                 'score' => $held ? round(100 * $present / $held, 2) : null,
             ]];
         })->all();

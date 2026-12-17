@@ -890,7 +890,31 @@ class AssessmentWorkflowTest extends TestCase
             ->call('finalizeAttendance')
             ->assertForbidden();
         $sheet = $groupDetail->attendanceSessions()->where('session_date', '2026-12-04')->firstOrFail();
+
         $this->assertSame([$enrollment->id => 'present'], $sheet->marks);
+        Volt::test('assessments.results', ['assessment' => $activity])
+            ->set('attendanceExportScope', 'group')
+            ->assertSee('name="group_id"', false)
+            ->assertSee('name="date_from"', false)
+            ->assertSee('name="date_to"', false)
+            ->call('closeAttendanceExport')
+            ->assertDontSee('data-attendance-export', false);
+
+        $pdfGroups = null;
+        View::composer('exports.assessment-results-pdf', function ($view) use (&$pdfGroups): void {
+            $pdfGroups = $view->getData()['groups'];
+        });
+        $pdf = fn (array $params) => route('assessments.results.pdf', ['assessment' => $activity] + $params, absolute: false);
+        $this->getJson($pdf(['date_from' => '2026-12-04', 'date_to' => '2026-12-02']))
+            ->assertUnprocessable()->assertJsonValidationErrors('date_to');
+        $this->get($pdf(['group_id' => $enrollment->group_id, 'date_from' => '2026-12-04', 'date_to' => '2026-12-04']))
+            ->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertCount(1, $pdfGroups);
+        $this->assertSame(['present' => 1, 'absent' => 0, 'score' => 100.0], $pdfGroups->first()->attendance_summary[$enrollment->id]);
+        $this->get($pdf(['date_from' => '2026-12-02', 'date_to' => '2026-12-04']))->assertOk();
+        $this->assertCount(1, $pdfGroups);
+        $this->assertSame(50.0, $pdfGroups->first()->attendance_summary[$enrollment->id]['score']);
+        $this->assertNull($groupDetail->fresh()->attendance_finalized_at);
         Volt::test('assessments.results', ['assessment' => $activity])
             ->set('attendanceDate', '2026-12-04')
             ->assertDontSee('wire:click="toggleAttendanceCancellation"', false)

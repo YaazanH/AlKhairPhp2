@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Models\FinanceGeneratedReport;
 use App\Models\Group;
+use App\Models\Teacher;
 use App\Services\AccessScopeService;
 use App\Services\FinanceReportService;
 use App\Services\FinanceService;
+use App\Services\Landlord\CurrentModuleAccess;
 use App\Services\ReportingService;
 use App\Services\XlsxExportService;
 use App\Support\ExportFilename;
@@ -63,6 +65,39 @@ class ReportExportController extends Controller
             ['Entered At', 'Academic Year', 'Group', 'Course', 'Student', 'Point Type', 'Policy', 'Source Type', 'Points', 'Notes'],
             app(ReportingService::class)->pointRows($this->validatedFilters($request)),
         );
+    }
+
+    public function teacherAttendance(Request $request): StreamedResponse
+    {
+        app(CurrentModuleAccess::class)->ensure('teacher_attendance');
+
+        return $this->xlsxDownload(
+            'teacher-attendance',
+            __('reports.teacher_exports.attendance_headers'),
+            app(ReportingService::class)->teacherAttendanceRows($this->teacherFilters($request)),
+        );
+    }
+
+    public function teacherMemorization(Request $request): StreamedResponse
+    {
+        app(CurrentModuleAccess::class)->ensure('memorization');
+
+        return $this->xlsxDownload(
+            'teacher-memorization',
+            __('reports.teacher_exports.page_headers'),
+            app(ReportingService::class)->teacherMemorizationRows($this->teacherFilters($request)),
+        );
+    }
+
+    private function teacherFilters(Request $request): array
+    {
+        $filters = $this->validatedFilters($request) + $request->validate(['teacher_id' => ['nullable', 'integer']]);
+        if (isset($filters['teacher_id'])) {
+            abort_unless(app(AccessScopeService::class)->scopeTeachers(Teacher::query(), $request->user())
+                ->whereKey($filters['teacher_id'])->exists(), 403);
+        }
+
+        return $filters;
     }
 
     public function studentActivitySummary(Request $request): StreamedResponse

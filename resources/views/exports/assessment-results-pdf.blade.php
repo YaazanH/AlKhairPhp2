@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 @php
+    $attendanceRange = $attendanceRange ?? null;
     $archiveCourse = $archiveCourse ?? null;
     $isSingleGroupPdf = $isSingleGroupPdf ?? false;
     $assessmentMetaLabels = $assessmentMetaLabels ?? [
@@ -72,7 +73,14 @@
     <table class="heading" dir="ltr"><tr>
         <td class="heading-row-cell heading-side heading-meta" dir="{{ app()->isLocale('ar') ? 'rtl' : 'ltr' }}">
             <table class="heading-meta-shell"><tr><td><table class="heading-meta-table" dir="ltr">
-                @if(app()->isLocale('ar'))
+                @if($attendanceRange)
+                    @foreach(['date_from', 'date_to'] as $field)
+                        <tr>
+                            <td class="heading-meta-label">{{ __('reports.filters.'.$field) }}</td>
+                            <td class="heading-meta-value" dir="ltr">{{ \App\Support\DateDisplay::html(\Illuminate\Support\Carbon::parse($attendanceRange[$field])->format('d-m-Y')) }}</td>
+                        </tr>
+                    @endforeach
+                @elseif(app()->isLocale('ar'))
                     <tr><td class="heading-meta-value" dir="ltr">{{ \App\Support\DateDisplay::html($assessment->due_at?->format('d-m-Y') ?? '—') }}</td><td class="heading-meta-label" aria-label="{{ __('workflow.assessments.results.pdf.due_date') }}" data-assessment-meta-label="date">{{ $assessmentMetaLabels['date'] }}</td></tr>
                     <tr><td class="heading-meta-value" dir="ltr" style="padding-right:3mm;text-align:right">{{ $formatAssessmentPercentage($group->average_mark) }}</td><td class="heading-meta-label" aria-label="{{ __('workflow.assessments.results.pdf.average_mark') }}" data-assessment-meta-label="average">{{ $assessmentMetaLabels['average'] }}</td></tr>
                 @else
@@ -88,23 +96,38 @@
         <thead><tr>
             <th class="number">{{ __('workflow.assessments.results.pdf.number') }}</th>
             <th>{{ __('workflow.assessments.results.table.headers.student') }}</th>
-            <th class="score">{{ __('workflow.assessments.results.table.headers.score') }}</th>
-            <th class="status">{{ __('workflow.assessments.results.table.headers.status') }}</th>
+            @if($attendanceRange)
+                <th>{{ __('activity_attendance.present') }}</th>
+                <th>{{ __('activity_attendance.absent') }}</th>
+                    <th class="score">{{ __('activity_attendance.attendance_rate') }}</th>
+                @else
+                <th class="score">{{ __('workflow.assessments.results.table.headers.score') }}</th>
+                <th class="status">{{ __('workflow.assessments.results.table.headers.status') }}</th>
+            @endif
         </tr></thead>
         <tbody>
         @forelse ($group->enrollments as $enrollment)
-            @php
-                $result = $enrollment->assessmentResults->first();
-                $resultStatus = $result?->status ?? 'absent';
-            @endphp
             <tr>
                 <td class="number">{{ $loop->iteration }}</td>
                 <td>{{ $enrollment->student?->full_name }}</td>
-                <td class="score" dir="ltr">{{ $resultStatus === 'absent' ? '--' : $formatAssessmentPercentage($result?->score ?? 0) }}</td>
-                <td class="status{{ $isSingleGroupPdf ? ' status-'.$resultStatus : '' }}">{{ $assessmentStatusLabels[$resultStatus] ?? __('workflow.common.result_status.'.$resultStatus) }}</td>
+                @if($attendanceRange)
+                    @php
+                        $summary = $group->attendance_summary[$enrollment->id];
+                    @endphp
+                    <td class="number">{{ $summary['present'] }}</td>
+                    <td class="number">{{ $summary['absent'] }}</td>
+                    <td class="score" dir="ltr">{{ $formatAssessmentPercentage($summary['score']) }}</td>
+                @else
+                    @php
+                        $result = $enrollment->assessmentResults->first();
+                        $resultStatus = $result?->status ?? 'absent';
+                    @endphp
+                    <td class="score" dir="ltr">{{ $resultStatus === 'absent' ? '--' : $formatAssessmentPercentage($result?->score ?? 0) }}</td>
+                    <td class="status{{ $isSingleGroupPdf ? ' status-'.$resultStatus : '' }}">{{ $assessmentStatusLabels[$resultStatus] ?? __('workflow.common.result_status.'.$resultStatus) }}</td>
+                @endif
             </tr>
         @empty
-            <tr><td colspan="4" class="empty">{{ __('workflow.assessments.results.table.empty') }}</td></tr>
+            <tr><td colspan="{{ $attendanceRange ? 5 : 4 }}" class="empty">{{ __('workflow.assessments.results.table.empty') }}</td></tr>
         @endforelse
         </tbody>
     </table>

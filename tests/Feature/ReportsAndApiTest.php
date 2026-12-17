@@ -33,6 +33,7 @@ use App\Models\QuranPartialTestPart;
 use App\Models\Student;
 use App\Models\StudentAttendanceRecord;
 use App\Models\Teacher;
+use App\Models\TeacherAttendanceDay;
 use App\Models\User;
 use App\Services\MemorizationRankingService;
 use App\Services\ReportingService;
@@ -731,6 +732,58 @@ class ReportsAndApiTest extends TestCase
         $summary->assertJsonPath('teachers.0.failed_partial_attempts.0.juz_number', $juz->juz_number);
         $summary->assertJsonPath('teachers.0.failed_final_attempts_count', 1);
         $summary->assertJsonPath('teachers.0.failed_final_attempts.0.score', 50);
+    }
+
+    public function test_teacher_exports_show_marked_dates_and_new_pages_only(): void
+    {
+        [$manager, $group] = $this->reportingContext();
+        $this->actingAs($manager);
+        $filters = ['course_id' => $group->course_id, 'teacher_id' => $group->teacher_id,
+            'date_from' => '2026-09-10', 'date_to' => '2026-09-12'];
+
+        foreach ([9 => 'present', 10 => 'present', 11 => null, 12 => 'absent'] as $day => $code) {
+            TeacherAttendanceDay::create([
+                'course_id' => $group->course_id, 'attendance_date' => sprintf('2026-09-%02d', $day), 'status' => 'closed',
+            ])->records()->create([
+                'teacher_id' => $group->teacher_id,
+                'attendance_status_id' => $code ? AttendanceStatus::where('code', $code)->firstOrFail()->id : null,
+            ]);
+        }
+        $session = MemorizationSession::where('teacher_id', $group->teacher_id)->firstOrFail();
+        foreach (['review', 'old'] as $type) {
+            $session->replicate()->fill(['entry_type' => $type])->save();
+        }
+
+        $reports = app(ReportingService::class);
+        $attendance = $reports->teacherAttendanceRows($filters);
+        $this->assertCount(1, $attendance);
+        $this->assertSame(1, $attendance[0][2]);
+        $this->assertStringContainsString('10-09-2026', $attendance[0][3]);
+        $this->assertSame(1, $attendance[0][4]);
+        $this->assertStringContainsString('12-09-2026', $attendance[0][5]);
+        $this->assertSame('50%', $attendance[0][6]);
+        $this->assertSame([
+            ['Report Teacher', 5, 'Reporting Course', 'Report Group', 'Report Student', '10-09-2026', '1–5', 5],
+        ], $reports->teacherMemorizationRows($filters));
+
+        $this->get(route('reports.index', absolute: false))->assertOk()->assertSee('data-teacher-exports');
+        app()->setLocale('ar');
+        Volt::test('reports.index')
+            ->set('teacher_id', $group->teacher_id)
+            ->assertSee('تقارير المشرفين')
+            ->assertSee('teacher_id='.$group->teacher_id, false);
+        foreach (['teacher-attendance', 'teacher-memorization'] as $export) {
+            $response = $this->get(route('reports.exports.'.$export, $filters, absolute: false))->assertOk();
+            $this->assertStringStartsWith('PK', $response->streamedContent());
+        }
+
+        $viewer = User::factory()->create();
+        $viewer->givePermissionTo('reports.view');
+        $this->actingAs($viewer);
+        Volt::test('reports.index')->assertDontSee('data-teacher-exports', false);
+        foreach (['teacher-attendance', 'teacher-memorization'] as $export) {
+            $this->get(route('reports.exports.'.$export, absolute: false))->assertForbidden();
+        }
     }
 
     private function reportingContext(): array

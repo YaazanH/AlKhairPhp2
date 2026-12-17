@@ -38,6 +38,8 @@ new class extends Component
     #[Locked]
     public ?int $selectedGroupId = null;
 
+    public ?string $attendanceExportScope = null;
+
     public string $attendanceDate = '';
 
     #[Locked]
@@ -245,6 +247,11 @@ new class extends Component
         $this->resultStatusFilter = 'all';
         $this->resetValidation();
         $this->loadAttendanceSheet();
+    }
+
+    public function closeAttendanceExport(): void
+    {
+        $this->attendanceExportScope = null;
     }
 
     public function updatedAttendanceDate(): void
@@ -873,7 +880,12 @@ new class extends Component
                 <div class="mt-1 text-sm text-neutral-400">{{ __('workflow.assessments.results.details.participants') }}: {{ number_format($totalSavedResults) }} | {{ __('workflow.assessments.results.details.passed') }}: {{ number_format($totalPassedStudents) }}</div>
                 <div class="assessment-results-card-actions mt-3">
                     @if (! $archiveReadOnly && auth()->user()->can('assessments.update'))<x-edit-action-button :href="route('assessments.index', ['edit' => $assessmentRecord->id, 'return_to' => 'results'])" wire:navigate :label="__('crud.common.actions.edit')" data-assessment-edit-action />@endif
-                    <a href="{{ route('assessments.results.pdf', array_filter(['assessment' => $assessmentRecord, 'archive_course_id' => $archiveCourseId])) }}" target="_blank" rel="noopener" class="admin-icon-button" title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></a>
+                    @if ($assessmentRecord->attendance_schedule)
+                        <button type="button" wire:click="$set('attendanceExportScope', 'all')" class="admin-icon-button"
+                            title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></button>
+                    @else
+                        <a href="{{ route('assessments.results.pdf', array_filter(['assessment' => $assessmentRecord, 'archive_course_id' => $archiveCourseId])) }}" target="_blank" rel="noopener" class="admin-icon-button" title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></a>
+                    @endif
                     @if ($assessmentRecord->attendance_schedule && $canRecordAttendance)
                         <button type="button" wire:click="openQuickAttendance" class="admin-icon-button admin-icon-button--accent assessment-results-card-actions__add"
                             title="{{ __('activity_attendance.quick_entry') }}" aria-label="{{ __('activity_attendance.quick_entry') }}" data-assessment-add-result-action
@@ -951,7 +963,12 @@ new class extends Component
                     </select>
                 </div>
                 @if ($selectedGroup)
-                    <a href="{{ route('assessments.results.pdf', array_filter(['assessment' => $assessmentRecord, 'group_id' => $selectedGroup->id, 'archive_course_id' => $archiveCourseId])) }}" target="_blank" rel="noopener" class="admin-icon-button assessment-results-filter-pdf-button" title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></a>
+                    @if ($assessmentRecord->attendance_schedule)
+                        <button type="button" wire:click="$set('attendanceExportScope', 'group')" class="admin-icon-button assessment-results-filter-pdf-button"
+                            title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></button>
+                    @else
+                        <a href="{{ route('assessments.results.pdf', array_filter(['assessment' => $assessmentRecord, 'group_id' => $selectedGroup->id, 'archive_course_id' => $archiveCourseId])) }}" target="_blank" rel="noopener" class="admin-icon-button assessment-results-filter-pdf-button" title="{{ __('workflow.assessments.results.pdf_export') }}" aria-label="{{ __('workflow.assessments.results.pdf_export') }}"><x-pdf-export-icon /></a>
+                    @endif
                 @endif
             </div>
         </div>
@@ -1108,4 +1125,32 @@ new class extends Component
         </x-admin.modal>
     @endif
 
+    @if ($assessmentRecord->attendance_schedule && $attendanceExportScope)
+        @php($schedule = $assessmentRecord->attendance_schedule)
+        <x-admin.modal :show="true" :title="__('workflow.assessments.results.pdf_export')" close-method="closeAttendanceExport" max-width="xl">
+            <form method="get" action="{{ route('assessments.results.pdf', $assessmentRecord) }}" target="_blank" rel="noopener"
+                x-data="{ start: '{{ $schedule['starts_on'] }}', end: '{{ $schedule['ends_on'] }}' }" data-attendance-export>
+                @if ($attendanceExportScope === 'group' && $selectedGroup)
+                    <input type="hidden" name="group_id" value="{{ $selectedGroup->id }}">
+                    <p class="mb-4">{{ $selectedGroup->name }}</p>
+                @endif
+                @if ($archiveCourseId)
+                    <input type="hidden" name="archive_course_id" value="{{ $archiveCourseId }}">
+                @endif
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <label class="grid gap-1">{{ __('reports.filters.date_from') }}
+                        <input type="date" name="date_from" required data-clearable="false" x-bind:max="end" min="{{ $schedule['starts_on'] }}" max="{{ $schedule['ends_on'] }}"
+                            value="{{ $schedule['starts_on'] }}" x-model="start">
+                    </label>
+                    <label class="grid gap-1">{{ __('reports.filters.date_to') }}
+                        <input type="date" name="date_to" required data-clearable="false" x-model="end" min="{{ $schedule['starts_on'] }}" x-bind:min="start" max="{{ $schedule['ends_on'] }}"
+                            value="{{ $schedule['ends_on'] }}">
+                    </label>
+                </div>
+                <div class="mt-5 flex justify-end">
+                    <button type="submit" class="pill-link"><x-pdf-export-icon /> {{ __('workflow.assessments.results.pdf_export') }}</button>
+                </div>
+            </form>
+        </x-admin.modal>
+    @endif
 </div>

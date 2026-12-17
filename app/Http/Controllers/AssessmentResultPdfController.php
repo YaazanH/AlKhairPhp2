@@ -6,6 +6,7 @@ use App\Models\Assessment;
 use App\Models\Course;
 use App\Models\Group;
 use App\Services\AccessScopeService;
+use App\Services\AssessmentAttendanceService;
 use App\Services\PdfBrandingService;
 use App\Support\ArabicKashidaJustifier;
 use App\Support\ArchivePdfWatermark;
@@ -13,6 +14,7 @@ use App\Support\ExportFilename;
 use App\Support\PdfOptions;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Mpdf\Mpdf;
 use Mpdf\Output\Destination;
 
@@ -45,39 +47,53 @@ class AssessmentResultPdfController extends Controller
             $groupIds = collect([$selectedGroupId]);
         }
 
-        $groups = $scopes->scopeGroups(Group::query()->whereIn('id', $groupIds), $request->user())
-            ->with(['enrollments' => fn ($query) => $query
-                ->whereIn('status', $archiveCourseId !== null ? ['active', 'completed'] : ['active'])
-                ->with([
-                    'student',
-                    'assessmentResults' => fn ($results) => $results->where('assessment_id', $assessment->id),
-                ])])
-            ->orderBy('name')
-            ->get()
-            ->map(function (Group $group) use ($sortStudentsByMark) {
-                $group->setRelation('enrollments', $group->enrollments
-                    ->sort(function ($first, $second) use ($sortStudentsByMark) {
-                        $firstScore = (float) ($first->assessmentResults->first()?->score ?? 0);
-                        $secondScore = (float) ($second->assessmentResults->first()?->score ?? 0);
+        $query = $scopes->scopeGroups(Group::query()->whereIn('id', $groupIds), $request->user());
+        $range = null;
+        if ($schedule = $assessment->attendance_schedule) {
+            $bounds = ['date_format:Y-m-d', 'after_or_equal:'.$schedule['starts_on'], 'before_or_equal:'.$schedule['ends_on']];
+            $range = $request->validate([
+                'date_from' => ['required_with:date_to', ...$bounds],
+                'date_to' => ['required_with:date_from', ...$bounds, 'after_or_equal:date_from'],
+            ]) + ['date_from' => $schedule['starts_on'], 'date_to' => $schedule['ends_on']];
 
-                        if ($sortStudentsByMark && ($scoreComparison = $secondScore <=> $firstScore) !== 0) {
-                            return $scoreComparison;
-                        }
+            $groups = $query->when($archiveCourseId, fn ($q) => $q->where('course_id', $archiveCourseId))
+                ->orderBy('name')->get();
+            $this->loadAttendance($assessment, $groups, $range, $sortStudentsByMark);
+        } else {
+            $groups = $query
+                ->with(['enrollments' => fn ($query) => $query
+                    ->whereIn('status', $archiveCourseId !== null ? ['active', 'completed'] : ['active'])
+                    ->with([
+                        'student',
+                        'assessmentResults' => fn ($results) => $results->where('assessment_id', $assessment->id),
+                    ])])
+                ->orderBy('name')
+                ->get()
+                ->map(function (Group $group) use ($sortStudentsByMark) {
+                    $group->setRelation('enrollments', $group->enrollments
+                        ->sort(function ($first, $second) use ($sortStudentsByMark) {
+                            $firstScore = (float) ($first->assessmentResults->first()?->score ?? 0);
+                            $secondScore = (float) ($second->assessmentResults->first()?->score ?? 0);
 
-                        return strnatcasecmp(
-                            mb_strtolower($first->student?->full_name ?? ''),
-                            mb_strtolower($second->student?->full_name ?? ''),
-                        );
-                    })
-                    ->values());
+                            if ($sortStudentsByMark && ($scoreComparison = $secondScore <=> $firstScore) !== 0) {
+                                return $scoreComparison;
+                            }
 
-                $group->setAttribute('average_mark', $group->enrollments
-                    ->map(fn ($enrollment) => ($result = $enrollment->assessmentResults->first()) && $result->status !== 'absent' ? $result->score : null)
-                    ->filter(fn ($score) => $score !== null)
-                    ->avg());
+                            return strnatcasecmp(
+                                mb_strtolower($first->student?->full_name ?? ''),
+                                mb_strtolower($second->student?->full_name ?? ''),
+                            );
+                        })
+                        ->values());
 
-                return $group;
-            });
+                    $group->setAttribute('average_mark', $group->enrollments
+                        ->map(fn ($enrollment) => ($result = $enrollment->assessmentResults->first()) && $result->status !== 'absent' ? $result->score : null)
+                        ->filter(fn ($score) => $score !== null)
+                        ->avg());
+
+                    return $group;
+                });
+        }
 
         $tempDir = storage_path('app/mpdf');
         if (! is_dir($tempDir)) {
@@ -105,7 +121,7 @@ class AssessmentResultPdfController extends Controller
         ];
         $assessmentStatusLabels = [];
 
-        if (app()->isLocale('ar')) {
+        if (! $range && app()->isLocale('ar')) {
             $mpdf->SetFont('dubaimedium', '', 9);
             $assessmentMetaLabels = ArabicKashidaJustifier::column(
                 $assessmentMetaLabels,
@@ -130,6 +146,7 @@ class AssessmentResultPdfController extends Controller
 
         ArchivePdfWatermark::apply($mpdf, $archiveCourse);
         $mpdf->WriteHTML(view('exports.assessment-results-pdf', [
+            'attendanceRange' => $range,
             'assessment' => $assessment,
             'assessmentMetaLabels' => $assessmentMetaLabels,
             'assessmentStatusLabels' => $assessmentStatusLabels,
@@ -144,9 +161,33 @@ class AssessmentResultPdfController extends Controller
                 __('exports.pdf.assessment_results'),
                 $assessment->title,
                 $groups->count() === 1 ? $groups->first()?->name : null,
-                $assessment->scheduled_at?->format('d-m-Y'),
+                $range ? $range['date_from'].'_'.$range['date_to'] : $assessment->scheduled_at?->format('d-m-Y'),
             ], 'assessment-results-'.$assessment->id.'.pdf'),
             'Content-Type' => 'application/pdf',
         ]);
+    }
+
+    private function loadAttendance(Assessment $assessment, Collection $groups, array $range, bool $sortByRate): void
+    {
+        $service = app(AssessmentAttendanceService::class);
+        $dates = array_filter($service->dates($assessment->attendance_schedule),
+            fn ($date) => $date >= $range['date_from'] && $date <= $range['date_to']);
+        $groupIds = $groups->pluck('id')->all();
+        $records = $assessment->groupDetails()->whereIn('group_id', $groupIds)
+            ->with(['attendanceSessions' => fn ($query) => $query->whereBetween('session_date', [$range['date_from'], $range['date_to']])])
+            ->get()->keyBy('group_id');
+        $rosters = $service->enrollmentsForGroups($assessment, $groupIds)->groupBy('group_id');
+
+        foreach ($groups as $group) {
+            $roster = $rosters->get($group->id, collect());
+            $sessions = $records->get($group->id)?->attendanceSessions->keyBy('session_date') ?? collect();
+            $summaries = $service->summaries($roster, $dates, $sessions);
+            $rows = $roster->filter(fn ($row) => $summaries[$row->id]['score'] !== null);
+            if ($sortByRate) {
+                $rows = $rows->sortByDesc(fn ($row) => $summaries[$row->id]['score']);
+            }
+            $group->setRelation('enrollments', $rows->values());
+            $group->setAttribute('attendance_summary', $summaries);
+        }
     }
 }

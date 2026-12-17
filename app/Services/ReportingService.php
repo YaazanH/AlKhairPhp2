@@ -20,6 +20,8 @@ use App\Models\QuranPartialTest;
 use App\Models\Student;
 use App\Models\StudentAttendanceDay;
 use App\Models\StudentAttendanceRecord;
+use App\Models\Teacher;
+use App\Models\TeacherAttendanceRecord;
 use App\Services\Landlord\CurrentModuleAccess;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -121,6 +123,72 @@ class ReportingService
                 $session->notes,
             ])
             ->all();
+    }
+
+    public function teacherAttendanceRows(array $filters): array
+    {
+        $teacherId = $filters['teacher_id'] ?? null;
+        $filters = $this->normalizeFilters($filters);
+        $courseId = $filters['course_id'];
+
+        return app(AccessScopeService::class)->scopeTeacherAttendanceRecords(TeacherAttendanceRecord::query(), auth()->user())
+            ->when($teacherId !== null, fn ($query) => $query->where('teacher_id', $teacherId))
+            ->whereHas('attendanceDay', function (Builder $day) use ($filters) {
+                $this->applyDateRange($day, 'attendance_date', $filters);
+            })
+            ->when($courseId, fn ($query) => $query->where(fn ($records) => $records
+                ->where('archived_course_id', $courseId)
+                ->orWhere(fn ($current) => $current->whereNull('archived_course_id')
+                    ->whereHas('attendanceDay', fn ($day) => $day->where('course_id', $courseId)))))
+            ->whereNotNull('attendance_status_id')
+            ->with(['teacher', 'attendanceDay.course', 'archivedCourse', 'status'])
+            ->orderBy('teacher_id')
+            ->get()
+            ->groupBy(fn ($record) => $record->teacher_id.':'.($record->archived_course_id ?? $record->attendanceDay->course_id))
+            ->map(function ($records) {
+                $first = $records->first();
+                [$present, $absent] = $records->sortBy('attendanceDay.attendance_date')
+                    ->partition(fn ($record) => $record->status->is_present);
+                $dates = fn ($days) => $days->map(fn ($record) => $record->attendanceDay->attendance_date->format('d-m-Y')
+                    .' ('.$record->status->name.')')->implode(', ');
+
+                return [
+                    trim($first->teacher->first_name.' '.$first->teacher->last_name),
+                    ($first->archivedCourse ?? $first->attendanceDay->course)?->name,
+                    $present->count(), $dates($present), $absent->count(), $dates($absent),
+                    ceil(100 * $present->count() / $records->count()).'%',
+                ];
+            })->values()->all();
+    }
+
+    public function teacherMemorizationRows(array $filters): array
+    {
+        $teachers = app(AccessScopeService::class)->scopeTeachers(Teacher::query(), auth()->user())
+            ->when(isset($filters['teacher_id']), fn ($query) => $query->whereKey($filters['teacher_id']));
+
+        return $this->scopedMemorizationSessionsQuery($this->normalizeFilters($filters))
+            ->whereIn('teacher_id', $teachers->select('id'))
+            ->where('entry_type', 'new')
+            ->with(['teacher', 'student', 'enrollment.group.course', 'pages'])
+            ->orderBy('teacher_id')->orderBy('student_id')->orderBy('recorded_on')
+            ->get()
+            ->groupBy('teacher_id')
+            ->flatMap(function ($sessions) {
+                $total = $sessions->sum('pages_count');
+
+                return $sessions->map(function ($session) use ($total) {
+                    $group = $session->enrollment?->group;
+                    $pages = $session->pages->pluck('page_no')->sort()->implode(', ');
+
+                    return [
+                        trim($session->teacher->first_name.' '.$session->teacher->last_name),
+                        $total, $group?->course?->name, $group?->name, $session->student?->full_name,
+                        $session->recorded_on->format('d-m-Y'),
+                        $pages ?: $session->from_page.'–'.$session->to_page,
+                        $session->pages_count,
+                    ];
+                });
+            })->all();
     }
 
     public function pointRows(array $filters = []): array
