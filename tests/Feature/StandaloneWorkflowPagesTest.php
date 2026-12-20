@@ -869,6 +869,8 @@ class StandaloneWorkflowPagesTest extends TestCase
                 return $names->all() === $names->sort(SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
             })
             ->call('openCreateModal')
+            ->assertViewHas('studentOptions', fn ($students) => $students->isEmpty())
+            ->set('selectedCourseId', $enrollment->group->course_id)
             ->assertSee('id="points-workbench-type" wire:model="manual_point_type_id" data-search-input="true" data-open-on-focus="true"', false)
             ->set('selectedStudentId', $enrollment->student_id)
             ->set('manual_point_type_id', $bonus->id)
@@ -885,6 +887,7 @@ class StandaloneWorkflowPagesTest extends TestCase
             ->assertDontSee('data-points-ledger-state=', false)
             ->assertSet('showFormModal', true)
             ->assertSet('selectedStudentId', null)
+            ->assertSet('selectedCourseId', $enrollment->group->course_id)
             ->assertSet('manual_point_type_id', $bonus->id)
             ->set('stateFilter', 'all')
             ->assertSee('data-has-void-reason="true"', false)
@@ -893,6 +896,8 @@ class StandaloneWorkflowPagesTest extends TestCase
             ->assertSee(__('workflow.points.workbench.table.headers.void_reason'));
 
         $transaction = PointTransaction::query()->where('source_type', 'manual')->firstOrFail();
+        $this->assertEquals($enrollment->id, $transaction->enrollment_id);
+        $this->assertEquals(5, $enrollment->fresh()->final_points_cached);
 
         Volt::test('points.index')
             ->assertSee('wire:click="editManual('.$transaction->id.')"', false)
@@ -930,6 +935,55 @@ class StandaloneWorkflowPagesTest extends TestCase
             ->assertSee('data-points-ledger-voided="'.$transaction->id.'"', false);
     }
 
+    public function test_manual_points_follow_only_the_selected_enrollment_and_can_be_reassigned(): void
+    {
+        $first = $this->managerContext();
+        $other = $this->makeEnrollment($first->group->teacher_id, 'Second group');
+        $second = Enrollment::create([
+            'student_id' => $first->student_id, 'group_id' => $other->group_id,
+            'enrolled_at' => '2026-09-02', 'status' => 'active',
+        ]);
+        $disabled = $this->makeEnrollment($first->group->teacher_id, 'Disabled');
+        $disabled->group->course->update(['awards_points' => false]);
+        $bonus = PointType::create([
+            'name' => 'Course bonus', 'code' => 'course-bonus', 'category' => 'manual',
+            'default_points' => 5, 'allow_manual_entry' => true, 'is_active' => true,
+        ]);
+        $form = Volt::test('points.index')->call('openCreateModal')
+            ->assertDontSee('Disabled Course')
+            ->set('manual_point_type_id', $bonus->id)->set('manual_notes', 'Participation')
+            ->call('saveManual')->assertHasErrors(['selectedCourseId'])
+            ->set('selectedCourseId', $disabled->group->course_id)
+            ->set('selectedStudentId', $disabled->student_id)
+            ->call('saveManual')->assertHasErrors(['selectedCourseId'])
+            ->set('selectedCourseId', $first->group->course_id)
+            ->assertSet('selectedStudentId', null)
+            ->assertViewHas('studentOptions', fn ($students) => $students->pluck('id')->all() === [$first->student_id])
+            ->set('selectedStudentId', $other->student_id)
+            ->call('saveManual')->assertHasErrors(['selectedCourseId'])
+            ->set('selectedStudentId', $first->student_id)
+            ->call('saveManual')->assertHasNoErrors();
+
+        $entry = PointTransaction::where('point_type_id', $bonus->id)->sole();
+        $this->assertEquals($first->id, $entry->enrollment_id);
+        $this->assertEquals(5, $first->fresh()->final_points_cached);
+        $form->call('editManual', $entry->id)->assertSet('selectedCourseId', $first->group->course_id)
+            ->set('selectedCourseId', $second->group->course_id)->assertSet('selectedStudentId', $first->student_id)
+            ->call('saveManual')->assertHasNoErrors();
+        $this->assertEquals($second->id, $entry->fresh()->enrollment_id);
+        $this->assertEquals(0, $first->fresh()->final_points_cached);
+        $this->assertEquals(5, $second->fresh()->final_points_cached);
+        $this->assertEquals(5, PointTransaction::where('student_id', $first->student_id)->effectiveActive()->sum('points'));
+
+        $legacy = $entry->replicate();
+        $legacy->enrollment_id = null;
+        $legacy->save();
+        $form->call('editManual', $legacy->id)->assertSet('selectedCourseId', null)
+            ->set('selectedCourseId', $first->group->course_id)->call('saveManual')->assertHasNoErrors();
+        $this->assertEquals($first->id, $legacy->fresh()->enrollment_id);
+        $this->assertEquals(5, $first->fresh()->final_points_cached);
+    }
+
     public function test_points_student_picker_uses_fathers_full_names_for_namesakes(): void
     {
         $firstEnrollment = $this->managerContext();
@@ -954,6 +1008,7 @@ class StandaloneWorkflowPagesTest extends TestCase
 
         Volt::test('points.index')
             ->call('openCreateModal')
+            ->set('selectedCourseId', $firstEnrollment->group->course_id)
             ->assertSee('Omar Mahmoud Khaled Ali')
             ->assertSee('Omar Samer Nabil Ali')
             ->assertDontSee('Omar Ali');

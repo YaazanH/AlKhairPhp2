@@ -2,13 +2,18 @@
 
 use App\Livewire\Concerns\AuthorizesPermissions;
 use App\Livewire\Concerns\AuthorizesTeacherAssignments;
+use App\Models\Course;
 use App\Models\Enrollment;
+use App\Models\Group;
 use App\Models\PointTransaction;
 use App\Models\PointType;
 use App\Models\Student;
+use App\Services\Landlord\CurrentModuleAccess;
 use App\Services\PointLedgerService;
 use App\Support\ArabicSearch;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Volt\Component;
 use Livewire\WithPagination;
 
@@ -18,17 +23,20 @@ new class extends Component
     use AuthorizesTeacherAssignments;
     use WithPagination;
 
+    #[Locked]
     public ?int $archiveCourseId = null;
 
+    #[Locked]
     public bool $archiveReadOnly = false;
 
+    #[Locked]
     public ?int $editingTransactionId = null;
 
     public string $editingStudentName = '';
 
     public ?int $selectedStudentId = null;
 
-    public ?int $selectedEnrollmentId = null;
+    public ?int $selectedCourseId = null;
 
     public ?int $manual_point_type_id = null;
     public string $manual_notes = '';
@@ -97,18 +105,26 @@ new class extends Component
             ->when(! $this->archiveCourseId && $this->stateFilter === 'voided', fn (Builder $query) => $query->whereNotNull('voided_at'));
         $this->applyPointSort($transactionsQuery);
 
-        $studentOptions = $this->scopeStudentsQuery(
-            Student::query()
-                ->with('parentProfile')
-                ->where('status', 'active')
-        )
-            ->orderBy('first_name')
-            ->orderBy('last_name')
-            ->get();
+        $usesCourses = app(CurrentModuleAccess::class)->enabled('classes');
+        $courseOptions = $studentOptions = collect();
+        if ($this->showFormModal && $usesCourses) {
+            $eligible = $this->availableEnrollmentsQuery()
+                ->when($this->editingTransactionId, fn ($query) => $query->where('student_id', $this->selectedStudentId));
+            $courseOptions = Course::query()
+                ->whereIn('id', Group::query()->whereIn('id', $eligible->select('group_id'))->select('course_id'))
+                ->orderBy('name')->get(['id', 'name']);
+        }
+        if ($this->showFormModal && ! $this->editingTransactionId && (! $usesCourses || $this->selectedCourseId)) {
+            $studentOptions = $this->scopeStudentsQuery(Student::query()->where('status', 'active'))
+                ->when($usesCourses, fn ($query) => $query->whereIn('id', $this->availableEnrollmentsQuery($this->selectedCourseId)->select('student_id')))
+                ->with('parentProfile')->orderBy('first_name')->orderBy('last_name')->get();
+        }
 
         return [
             'transactions' => $transactionsQuery->paginate($this->perPage),
             'filteredCount' => (clone $transactionsQuery)->count(),
+            'usesCourses' => $usesCourses,
+            'courseOptions' => $courseOptions,
             'studentOptions' => $studentOptions,
             'manualPointTypes' => PointType::query()
                 ->where('is_active', true)
@@ -146,18 +162,12 @@ new class extends Component
         $this->resetPage();
     }
 
-    public function updatedSelectedStudentId(): void
+    public function updatedSelectedCourseId(): void
     {
-        $this->selectedEnrollmentId = null;
-
-        if ($this->editingTransactionId) {
-            $this->editingTransactionId = null;
+        if (! $this->editingTransactionId) {
+            $this->selectedStudentId = null;
         }
-
-        $this->resetValidation([
-            'selectedStudentId',
-            'selectedEnrollmentId',
-        ]);
+        $this->resetValidation(['selectedCourseId', 'selectedStudentId']);
     }
 
     public function openCreateModal(): void
@@ -192,7 +202,7 @@ new class extends Component
         $this->editingTransactionId = $transaction->id;
         $this->editingStudentName = $transaction->student?->full_name ?? '';
         $this->selectedStudentId = $transaction->student_id;
-        $this->selectedEnrollmentId = $transaction->enrollment_id;
+        $this->selectedCourseId = $transaction->enrollment?->group?->course_id;
         $this->manual_point_type_id = $transaction->point_type_id;
         $this->manual_notes = (string) $transaction->notes;
         $this->showFormModal = true;
@@ -205,14 +215,17 @@ new class extends Component
         abort_if($this->archiveReadOnly, 403);
         $this->authorizePermission('points.create-manual');
 
+        $modules = app(CurrentModuleAccess::class);
+        $modules->ensure('points_rewards');
+        $usesCourses = $modules->enabled('classes');
         $validated = $this->validate([
             'selectedStudentId' => ['required', 'exists:students,id'],
-            'selectedEnrollmentId' => ['nullable', 'exists:enrollments,id'],
+            'selectedCourseId' => [$usesCourses ? 'required' : 'nullable', 'integer'],
             'manual_point_type_id' => ['required', 'exists:point_types,id'],
             'manual_notes' => ['required', 'string', 'max:500'],
         ], [], [
             'selectedStudentId' => __('workflow.points.workbench.form.student'),
-            'selectedEnrollmentId' => __('workflow.points.workbench.form.group'),
+            'selectedCourseId' => __('workflow.points.workbench.table.headers.course'),
         ]);
 
         $pointType = PointType::query()->findOrFail((int) $validated['manual_point_type_id']);
@@ -230,53 +243,55 @@ new class extends Component
             return;
         }
 
-        if ($this->editingTransactionId) {
-            $transaction = $this->visiblePointTransactionsQuery(PointTransaction::query())
-                ->findOrFail($this->editingTransactionId);
+        $ledger = app(PointLedgerService::class);
+        $notes = trim($validated['manual_notes']);
+        $student = $this->scopeStudentsQuery(Student::query()->where('status', 'active'))
+            ->findOrFail($validated['selectedStudentId']);
+        $this->authorizeScopedStudentAccess($student);
 
-            if ($transaction->source_type !== 'manual' || $transaction->voided_at) {
-                $this->addError('manual_point_type_id', __('workflow.points.errors.edit_manual_only'));
-
-                return;
-            }
-
-            $enrollment = null;
-            if ($transaction->enrollment_id) {
-                $enrollment = $this->scopeEnrollmentsQuery(Enrollment::query()->with(['student', 'group.course']))
-                    ->findOrFail($transaction->enrollment_id);
-
-                if (! app(PointLedgerService::class)->enrollmentAwardsPoints($enrollment)) {
-                    $this->addError('manual_point_type_id', __('workflow.points.errors.course_points_disabled'));
-
-                    return;
+        $student->getConnection()->transaction(function () use ($student, $ledger, $pointType, $points, $notes, $usesCourses) {
+            $transaction = null;
+            if ($this->editingTransactionId) {
+                $transaction = $this->visiblePointTransactionsQuery(PointTransaction::query())
+                    ->where('student_id', $student->id)->lockForUpdate()->findOrFail($this->editingTransactionId);
+                if ($transaction->source_type !== 'manual' || $transaction->voided_at) {
+                    throw ValidationException::withMessages(['manual_point_type_id' => __('workflow.points.errors.edit_manual_only')]);
                 }
             }
 
-            $transaction->update([
-                'point_type_id' => $pointType->id,
-                'points' => $points,
-                'notes' => trim($validated['manual_notes']),
-            ]);
-        } else {
-            $student = $this->scopeStudentsQuery(Student::query())->findOrFail($validated['selectedStudentId']);
-            $this->authorizeScopedStudentAccess($student);
-
-            $enrollment = null;
-            if (! app(PointLedgerService::class)->recordManualStudentPoints(
-                $student,
-                $pointType,
-                $points,
-                trim($validated['manual_notes']),
-            )) {
-                $this->addError('manual_point_type_id', __('workflow.points.errors.invalid_manual_point_type'));
-
-                return;
+            $previous = $transaction?->enrollment;
+            $enrollment = $previous;
+            if ($usesCourses) {
+                $enrollment = $this->availableEnrollmentsQuery($this->selectedCourseId)
+                    ->where('student_id', $student->id)->lockForUpdate()->first();
+                if (! $enrollment) {
+                    throw ValidationException::withMessages(['selectedCourseId' => __('workflow.points.errors.invalid_course_enrollment')]);
+                }
             }
-        }
 
-        if ($enrollment) {
-            app(PointLedgerService::class)->syncEnrollmentCaches($enrollment->fresh(['student']));
-        }
+            if ($transaction) {
+                $transaction->update([
+                    'enrollment_id' => $enrollment?->id,
+                    'point_type_id' => $pointType->id,
+                    'points' => $transaction->point_type_id == $pointType->id ? $transaction->points : $points,
+                    'notes' => $notes,
+                ]);
+            } else {
+                $created = $enrollment
+                    ? $ledger->recordManualPoints($enrollment, $pointType, $points, $notes)
+                    : $ledger->recordManualStudentPoints($student, $pointType, $points, $notes);
+                if (! $created) {
+                    throw ValidationException::withMessages(['manual_point_type_id' => __('workflow.points.errors.invalid_manual_point_type')]);
+                }
+            }
+
+            if ($previous && ! $previous->is($enrollment)) {
+                $ledger->syncEnrollmentCaches($previous);
+            }
+            if ($enrollment) {
+                $ledger->syncEnrollmentCaches($enrollment);
+            }
+        });
 
         session()->flash(
             'status',
@@ -291,24 +306,15 @@ new class extends Component
     public function saveManualAndNew(): void
     {
         abort_if($this->archiveReadOnly, 403);
-        $preservedPointTypeId = $this->manual_point_type_id;
-        $errorCount = $this->getErrorBag()->count();
-
+        $courseId = $this->selectedCourseId;
+        $pointTypeId = $this->manual_point_type_id;
         $this->saveManual();
 
-        if ($this->getErrorBag()->count() > $errorCount) {
-            return;
+        if (! $this->showFormModal && ! $this->getErrorBag()->any()) {
+            $this->selectedCourseId = $courseId;
+            $this->manual_point_type_id = $pointTypeId;
+            $this->showFormModal = true;
         }
-
-        $this->editingTransactionId = null;
-        $this->editingStudentName = '';
-        $this->selectedStudentId = null;
-        $this->selectedEnrollmentId = null;
-        $this->manual_point_type_id = $preservedPointTypeId;
-        $this->manual_notes = '';
-        $this->showFormModal = true;
-
-        $this->resetValidation();
     }
 
     public function openVoidModal(int $transactionId): void
@@ -396,20 +402,21 @@ new class extends Component
         $this->editingTransactionId = null;
         $this->editingStudentName = '';
         $this->selectedStudentId = null;
-        $this->selectedEnrollmentId = null;
+        $this->selectedCourseId = null;
         $this->manual_point_type_id = null;
         $this->manual_notes = '';
         $this->resetValidation();
     }
 
-    protected function availableEnrollmentsQuery(): Builder
+    protected function availableEnrollmentsQuery(?int $courseId = null): Builder
     {
-        return $this->scopeEnrollmentsQuery(
-            Enrollment::query()
-                ->where('status', 'active')
-                ->when($this->selectedStudentId, fn (Builder $query) => $query->where('student_id', $this->selectedStudentId))
-                ->when(! $this->selectedStudentId, fn (Builder $query) => $query->whereRaw('1 = 0'))
-        );
+        return $this->scopeEnrollmentsQuery(Enrollment::query())
+            ->where('status', 'active')->whereNull('course_finished_at')
+            ->whereHas('student', fn ($student) => $student->where('status', 'active'))
+            ->whereHas('group', fn ($group) => $group->where('is_active', true)
+                ->when($courseId !== null, fn ($query) => $query->where('course_id', $courseId))
+                ->whereHas('course', fn ($course) => $course->where('is_active', true)
+                    ->where('awards_points', true)->whereNull('finished_at')));
     }
 
     protected function visiblePointTransactionsQuery(Builder $query): Builder
@@ -764,12 +771,29 @@ new class extends Component
     >
         <form wire:submit="saveManual" class="w-[min(28rem,calc(100vw-3rem))] space-y-3">
             <div class="space-y-3">
-                <div>
+                @if ($usesCourses)
+                    <div>
+                        <label for="points-workbench-course" class="mb-1 block text-sm font-medium">{{ __('workflow.points.workbench.table.headers.course') }}</label>
+                        <select id="points-workbench-course" wire:model.live="selectedCourseId" data-record-label="course" class="w-full rounded-xl px-4 py-3 text-sm">
+                            <option value="">{{ __('workflow.points.workbench.form.select_course') }}</option>
+                            @foreach ($courseOptions as $course)
+                                <option value="{{ $course->id }}">{{ $course->name }}</option>
+                            @endforeach
+                        </select>
+                        @if ($courseOptions->isEmpty())
+                            <p class="mt-1 text-sm text-neutral-300">{{ __('workflow.points.workbench.form.no_courses') }}</p>
+                        @endif
+                        @error('selectedCourseId')
+                            <div class="mt-1 text-sm text-red-400">{{ $message }}</div>
+                        @enderror
+                    </div>
+                @endif
+                <div wire:key="manual-student-{{ $selectedCourseId ?? 'none' }}">
                     <label for="points-workbench-student" class="mb-1 block text-sm font-medium">{{ __('workflow.points.workbench.form.student') }}</label>
                     @if ($editingTransactionId)
                         <input id="points-workbench-student" type="text" value="{{ $editingStudentName }}" readonly aria-readonly="true" data-points-edit-student-name class="w-full rounded-xl px-4 py-3 text-sm">
                     @else
-                        <select id="points-workbench-student" wire:model.live="selectedStudentId" data-search-input="true" data-open-on-focus="true" data-hide-placeholder-option="true" data-search-placeholder="{{ __('workflow.common.student_name_placeholder') }}" class="w-full rounded-xl px-4 py-3 text-sm" data-record-label="person">
+                        <select id="points-workbench-student" wire:model.live="selectedStudentId" @disabled($usesCourses && ! $selectedCourseId) data-search-input="true" data-open-on-focus="true" data-hide-placeholder-option="true" data-search-placeholder="{{ __('workflow.common.student_name_placeholder') }}" class="w-full rounded-xl px-4 py-3 text-sm" data-record-label="person">
                             <option value="">{{ __('workflow.points.workbench.form.select_student') }}</option>
                             @foreach ($studentOptions as $student)
                                 <option value="{{ $student->id }}">

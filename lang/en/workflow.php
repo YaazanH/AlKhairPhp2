@@ -983,7 +983,9 @@ return [
             'form' => [
                 'title' => 'Manual point entry',
                 'edit_title' => 'Edit manual point entry',
-                'help' => 'Choose the student first, then select the active group only if the student has more than one active enrolment.',
+                'help' => 'Choose a course that awards points, then select a student.',
+                'select_course' => 'Select course',
+                'no_courses' => 'No active enrollments are available in courses that award points.',
                 'student' => 'Student',
                 'group' => 'Group',
                 'select_student' => 'Select student',
@@ -1029,6 +1031,7 @@ return [
             'invalid_manual_point_type' => 'Choose an active manual point type with a configured non-zero amount.',
             'no_active_enrollment' => 'This student does not have an active enrolment in your current scope.',
             'course_points_disabled' => 'The selected course does not award student points.',
+            'invalid_course_enrollment' => 'Choose a course that awards points and has an active enrollment for this student.',
             'select_group' => 'Select the active group you want to record this point entry under.',
             'void_transaction_missing' => 'This point entry is no longer available. Reopen the delete dialog and try again.',
         ],
